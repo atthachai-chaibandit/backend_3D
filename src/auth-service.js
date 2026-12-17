@@ -1,0 +1,145 @@
+import bcrypt from 'bcryptjs';
+import { config } from './config.js';
+import { transaction } from './db.js';
+import { hashToken, newToken, sqlTime } from './tokens.js';
+import { HttpError } from './validate.js';
+
+const publicUser = (u) => ({
+  id: u.id,
+  name: u.name,
+  phone: u.phone,
+  line_id: u.line_id,
+  email: u.email,
+  role: u.role,
+});
+
+export function createAuthService(db) {
+  const q = {
+    userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
+    userById: db.prepare('SELECT * FROM users WHERE id = ?'),
+    insertUser: db.prepare(
+      'INSERT INTO users (name, phone, line_id, email, password_hash) VALUES (?, ?, ?, ?, ?) RETURNING *',
+    ),
+    insertAccess: db.prepare(
+      'INSERT INTO access_tokens (user_id, token_hash, user_agent, ip_address, expires_at) VALUES (?, ?, ?, ?, ?) RETURNING id',
+    ),
+    insertRefresh: db.prepare(
+      'INSERT INTO refresh_tokens (user_id, access_token_id, token_hash, user_agent, ip_address, expires_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id',
+    ),
+    accessByHash: db.prepare(
+      `SELECT u.* FROM access_tokens t JOIN users u ON u.id = t.user_id
+       WHERE t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > datetime('now') AND u.is_active = 1`,
+    ),
+    refreshByHash: db.prepare('SELECT * FROM refresh_tokens WHERE token_hash = ?'),
+    revokeRefresh: db.prepare(
+      "UPDATE refresh_tokens SET revoked_at = datetime('now'), replaced_by_id = ? WHERE id = ? AND revoked_at IS NULL",
+    ),
+    revokeAccess: db.prepare(
+      "UPDATE access_tokens SET revoked_at = datetime('now') WHERE id = ? AND revoked_at IS NULL",
+    ),
+    revokeAllAccess: db.prepare(
+      "UPDATE access_tokens SET revoked_at = datetime('now') WHERE user_id = ? AND revoked_at IS NULL",
+    ),
+    revokeAllRefresh: db.prepare(
+      "UPDATE refresh_tokens SET revoked_at = datetime('now') WHERE user_id = ? AND revoked_at IS NULL",
+    ),
+    accessIdByHash: db.prepare('SELECT id FROM access_tokens WHERE token_hash = ?'),
+  };
+
+  // ออก access + refresh token ใหม่ (ต้องเรียกใน transaction)
+  function issueTokens(userId, meta) {
+    const access = newToken();
+    const refresh = newToken();
+    const now = Date.now();
+    const accessExp = new Date(now + config.accessTtlMin * 60_000);
+    const refreshExp = new Date(now + config.refreshTtlDays * 86_400_000);
+
+    const { id: accessId } = q.insertAccess.get(
+      userId, hashToken(access), meta.userAgent, meta.ip, sqlTime(accessExp),
+    );
+    const { id: refreshId } = q.insertRefresh.get(
+      userId, accessId, hashToken(refresh), meta.userAgent, meta.ip, sqlTime(refreshExp),
+    );
+    return {
+      refreshId,
+      tokens: {
+        token_type: 'Bearer',
+        access_token: access,
+        access_expires_at: accessExp.toISOString(),
+        refresh_token: refresh,
+        refresh_expires_at: refreshExp.toISOString(),
+      },
+    };
+  }
+
+  return {
+    async register({ name, email, phone, lineId, password }, meta) {
+      const hash = await bcrypt.hash(password, 12);
+      try {
+        return transaction(db, () => {
+          const user = q.insertUser.get(name, phone, lineId, email, hash);
+          return { user: publicUser(user), ...issueTokens(user.id, meta).tokens };
+        });
+      } catch (err) {
+        if (String(err.message).includes('UNIQUE'))
+          throw new HttpError(409, 'email or phone already registered');
+        throw err;
+      }
+    },
+
+    async login(email, password, meta) {
+      const user = q.userByEmail.get(String(email ?? '').trim().toLowerCase());
+      // เทียบ hash เสมอ แม้ไม่พบ user เพื่อไม่ให้เดา email จากเวลาตอบ
+      const ok = await bcrypt.compare(
+        String(password ?? ''),
+        user?.password_hash ?? '$2a$12$invalidinvalidinvalidinvalidinvalidinvalidinvalidinvalidinva',
+      );
+      if (!user || !ok || !user.is_active) throw new HttpError(401, 'invalid email or password');
+      return transaction(db, () => ({ user: publicUser(user), ...issueTokens(user.id, meta).tokens }));
+    },
+
+    // rotation: refresh token ใช้ได้ครั้งเดียว
+    refresh(refreshToken, meta) {
+      const row = q.refreshByHash.get(hashToken(String(refreshToken ?? '')));
+      if (!row) throw new HttpError(401, 'invalid refresh token');
+
+      if (row.revoked_at) {
+        // ถูกนำกลับมาใช้ซ้ำ => สงสัยว่าหลุด ยกเลิกทุก session ของ user
+        transaction(db, () => {
+          q.revokeAllAccess.run(row.user_id);
+          q.revokeAllRefresh.run(row.user_id);
+        });
+        throw new HttpError(401, 'refresh token reuse detected, please login again');
+      }
+      if (new Date(row.expires_at.replace(' ', 'T') + 'Z') <= new Date())
+        throw new HttpError(401, 'refresh token expired');
+
+      const user = q.userById.get(row.user_id);
+      if (!user?.is_active) throw new HttpError(401, 'account disabled');
+
+      return transaction(db, () => {
+        const next = issueTokens(row.user_id, meta);
+        q.revokeRefresh.run(next.refreshId, row.id);
+        if (row.access_token_id) q.revokeAccess.run(row.access_token_id);
+        return next.tokens;
+      });
+    },
+
+    logout(accessToken, refreshToken) {
+      transaction(db, () => {
+        const a = q.accessIdByHash.get(hashToken(accessToken));
+        if (a) q.revokeAccess.run(a.id);
+        if (refreshToken) {
+          const r = q.refreshByHash.get(hashToken(String(refreshToken)));
+          if (r) q.revokeRefresh.run(null, r.id);
+        }
+      });
+    },
+
+    authenticate(accessToken) {
+      return q.accessByHash.get(hashToken(accessToken)) ?? null;
+    },
+
+    publicUser,
+  };
+}
