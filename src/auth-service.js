@@ -52,7 +52,7 @@ export function createAuthService(db) {
     const refresh = newToken();
     const now = Date.now();
     const accessExp = new Date(now + config.accessTtlMin * 60_000);
-    const refreshExp = new Date(now + config.refreshTtlDays * 86_400_000);
+    const refreshExp = new Date(now + config.refreshTtlMin * 60_000);
 
     const { id: accessId } = q.insertAccess.get(
       userId, hashToken(access), meta.userAgent, meta.ip, sqlTime(accessExp),
@@ -94,7 +94,12 @@ export function createAuthService(db) {
         String(password ?? ''),
         user?.password_hash ?? '$2a$12$invalidinvalidinvalidinvalidinvalidinvalidinvalidinvalidinva',
       );
-      if (!user || !ok || !user.is_active) throw new HttpError(401, 'invalid email or password');
+      if (!user || !ok || !user.is_active) {
+        const reason = !user ? 'email not found' : !ok ? 'wrong password' : 'account disabled';
+        if (!process.env.NODE_TEST_CONTEXT) console.warn(`[login] failed: ${reason} (email=${String(email ?? '').trim().toLowerCase()})`);
+        throw new HttpError(401, 'invalid email or password');
+      }
+      if (!process.env.NODE_TEST_CONTEXT) console.log(`[login] ok: ${user.email}`);
       return transaction(db, () => ({ user: publicUser(user), ...issueTokens(user.id, meta).tokens }));
     },
 

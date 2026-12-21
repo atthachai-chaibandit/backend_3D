@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "API_3D (gcode-price-estimator)",
-    "description": "ทดสอบ backend ที่ http://localhost:5000 โฟลเดอร์: system, auth (register/login/refresh/logout), user (get me). ลำดับแนะนำ: auth/Register -> auth/Login -> user/Get user -> auth/Refresh -> auth/Logout. Token ถูกเก็บลง collection variables อัตโนมัติ",
+    "description": "ทดสอบ backend ที่ http://localhost:5000 | ใช้ Bearer {{access_token}} ที่ระดับ collection (Login/Register/Refresh เก็บ token ให้อัตโนมัติ)\nลำดับทดสอบ flow: auth/Login → printers/Create → materials/Create → models/Upload → print-jobs/Create → quotes/Create → quotes/Send → line-notifications/Shop response\nCreate ต่างๆ เก็บ id ลงตัวแปร (printer_id, material_id, model_id, job_id, quote_id, notification_id) ให้อัตโนมัติ\nตัวที่เขียนว่า (shop/admin) ต้องล็อกอินด้วยบัญชี role shop หรือ admin",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -24,11 +24,35 @@
     {
       "key": "refresh_token",
       "value": ""
+    },
+    {
+      "key": "printer_id",
+      "value": ""
+    },
+    {
+      "key": "material_id",
+      "value": ""
+    },
+    {
+      "key": "model_id",
+      "value": ""
+    },
+    {
+      "key": "job_id",
+      "value": ""
+    },
+    {
+      "key": "quote_id",
+      "value": ""
+    },
+    {
+      "key": "notification_id",
+      "value": ""
     }
   ],
   "item": [
     {
-      "name": "system",
+      "name": "system (ตรวจว่า server ทำงานอยู่)",
       "item": [
         {
           "name": "Health",
@@ -37,10 +61,11 @@
             "url": "{{baseUrl}}/health"
           }
         }
-      ]
+      ],
+      "description": "ตรวจว่า server ทำงานอยู่"
     },
     {
-      "name": "auth",
+      "name": "auth (สมัครสมาชิก เข้าสู่ระบบ ต่ออายุ token ออกจากระบบ)",
       "item": [
         {
           "name": "Register",
@@ -165,10 +190,11 @@
             }
           }
         }
-      ]
+      ],
+      "description": "สมัครสมาชิก เข้าสู่ระบบ ต่ออายุ token ออกจากระบบ"
     },
     {
-      "name": "user",
+      "name": "user (ข้อมูลผู้ใช้ที่ล็อกอินอยู่)",
       "item": [
         {
           "name": "Get user (me)",
@@ -187,7 +213,593 @@
             "url": "{{baseUrl}}/auth/me"
           }
         }
+      ],
+      "description": "ข้อมูลผู้ใช้ที่ล็อกอินอยู่"
+    },
+    {
+      "name": "pricing (ค่าตั้งค่าราคาของร้าน: ค่าไฟ กำไร ภาษี)",
+      "item": [
+        {
+          "name": "Get pricing settings",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{access_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "url": "{{baseUrl}}/settings"
+          }
+        },
+        {
+          "name": "Update pricing settings (shop/admin)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{access_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "url": "{{baseUrl}}/settings",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"electricity_per_kwh\": 5,\n  \"failure_rate_pct\": 5,\n  \"labor_fee_per_job\": 30,\n  \"margin_pct\": 40,\n  \"vat_pct\": 0,\n  \"currency\": \"THB\"\n}"
+            }
+          }
+        }
+      ],
+      "description": "ค่าตั้งค่าราคาของร้าน: ค่าไฟ กำไร ภาษี"
+    },
+    {
+      "name": "printers (เครื่องพิมพ์ 3D: ดู/เพิ่ม/แก้/ลบ — เขียนได้เฉพาะ shop/admin)",
+      "description": "เครื่องพิมพ์ 3D: ดู/เพิ่ม/แก้/ลบ — เขียนได้เฉพาะ shop/admin",
+      "item": [
+        {
+          "name": "List printers",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/printers",
+            "description": "ลูกค้าเห็นเฉพาะที่เปิดใช้งาน | shop/admin ใส่ ?all=1 เพื่อดูทั้งหมด"
+          }
+        },
+        {
+          "name": "Get printer",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/printers/{{printer_id}}"
+          }
+        },
+        {
+          "name": "Create printer (shop/admin)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "  const j = pm.response.json();",
+                  "  const v = j.item.id;",
+                  "  if (v !== undefined) pm.collectionVariables.set('printer_id', v);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/printers",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Printer A\",\n  \"model\": \"Ender 3 V3\",\n  \"build_x_mm\": 256,\n  \"build_y_mm\": 256,\n  \"build_z_mm\": 256,\n  \"nozzle_mm\": 0.4,\n  \"power_watt\": 120,\n  \"machine_rate_per_hr\": 20\n}"
+            }
+          }
+        },
+        {
+          "name": "Update printer (shop/admin)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/printers/{{printer_id}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"machine_rate_per_hr\": 30\n}"
+            },
+            "description": "ส่งเฉพาะฟิลด์ที่ต้องการแก้"
+          }
+        },
+        {
+          "name": "Delete printer (shop/admin)",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/printers/{{printer_id}}",
+            "description": "ถ้ามีงานพิมพ์ใช้อยู่จะได้ 409 ให้ตั้ง is_active=false แทน"
+          }
+        }
+      ]
+    },
+    {
+      "name": "materials (วัสดุและราคาเส้น: ดู/เพิ่ม/แก้/ลบ — เขียนได้เฉพาะ shop/admin)",
+      "description": "วัสดุและราคาเส้น: ดู/เพิ่ม/แก้/ลบ — เขียนได้เฉพาะ shop/admin",
+      "item": [
+        {
+          "name": "List materials",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/materials"
+          }
+        },
+        {
+          "name": "Get material",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/materials/{{material_id}}"
+          }
+        },
+        {
+          "name": "Create material (shop/admin)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "  const j = pm.response.json();",
+                  "  const v = j.item.id;",
+                  "  if (v !== undefined) pm.collectionVariables.set('material_id', v);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/materials",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"PLA\",\n  \"color\": \"ขาว\",\n  \"density_g_cm3\": 1.24,\n  \"diameter_mm\": 1.75,\n  \"price_per_kg\": 550\n}"
+            }
+          }
+        },
+        {
+          "name": "Update material (shop/admin)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/materials/{{material_id}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"price_per_kg\": 600\n}"
+            }
+          }
+        },
+        {
+          "name": "Delete material (shop/admin)",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/materials/{{material_id}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "models (ไฟล์โมเดล 3D: อัปโหลด ตรวจไฟล์ ดาวน์โหลด)",
+      "description": "ไฟล์โมเดล 3D: อัปโหลด ตรวจไฟล์ ดาวน์โหลด",
+      "item": [
+        {
+          "name": "Upload model (.stl .obj)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "  const j = pm.response.json();",
+                  "  const v = j.item.id;",
+                  "  if (v !== undefined) pm.collectionVariables.set('model_id', v);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "x-filename",
+                "value": "cube.stl"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/octet-stream"
+              }
+            ],
+            "url": "{{baseUrl}}/models",
+            "body": {
+              "mode": "file",
+              "file": {}
+            },
+            "description": "แท็บ Body เลือก binary แล้วเลือกไฟล์ .stl/.obj/.3mf และตั้งชื่อไฟล์ใน header x-filename ให้ตรงกับนามสกุล ผลตรวจไฟล์อยู่ใน validation_status (valid/invalid/pending)"
+          }
+        },
+        {
+          "name": "List models",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/models",
+            "description": "ลูกค้าเห็นเฉพาะของตัวเอง | shop/admin เห็นทั้งหมด"
+          }
+        },
+        {
+          "name": "Get model",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/models/{{model_id}}"
+          }
+        },
+        {
+          "name": "Download model",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/models/{{model_id}}/download",
+            "description": "ถ้าผู้ดาวน์โหลดเป็นร้าน สถานะการแจ้งเตือน LINE ที่เกี่ยวข้องจะเป็น downloaded"
+          }
+        },
+        {
+          "name": "Delete model",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/models/{{model_id}}",
+            "description": "ลบไฟล์พร้อมงานพิมพ์ ใบเสนอราคา และการแจ้งเตือนที่ผูกอยู่"
+          }
+        }
+      ]
+    },
+    {
+      "name": "print-jobs (งานพิมพ์: ตั้งค่าพิมพ์ เลือกเครื่องและวัสดุ)",
+      "description": "งานพิมพ์: ตั้งค่าพิมพ์ เลือกเครื่องและวัสดุ",
+      "item": [
+        {
+          "name": "Create print job",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "  const j = pm.response.json();",
+                  "  const v = j.item.id;",
+                  "  if (v !== undefined) pm.collectionVariables.set('job_id', v);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/print-jobs",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model_file_id\": \"{{model_id}}\",\n  \"printer_id\": \"{{printer_id}}\",\n  \"material_id\": \"{{material_id}}\",\n  \"layer_height_mm\": 0.2,\n  \"infill_percent\": 20,\n  \"supports\": false,\n  \"quantity\": 1\n}"
+            },
+            "description": "ตรวจว่าโมเดลใส่เครื่องได้ และเครื่อง/วัสดุเปิดใช้งานอยู่"
+          }
+        },
+        {
+          "name": "List print jobs",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/print-jobs"
+          }
+        },
+        {
+          "name": "Get print job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/print-jobs/{{job_id}}"
+          }
+        },
+        {
+          "name": "Update print job config",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/print-jobs/{{job_id}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"infill_percent\": 50\n}"
+            },
+            "description": "แก้แล้วสถานะ G-code จะกลับเป็น pending"
+          }
+        },
+        {
+          "name": "Set G-code result (shop/admin)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/print-jobs/{{job_id}}/gcode",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"gcode_status\": \"done\",\n  \"gcode_path\": \"gcode/job.gcode\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Delete print job",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/print-jobs/{{job_id}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "quotes (ใบเสนอราคา: ประเมินราคา ส่งให้ร้าน)",
+      "description": "ใบเสนอราคา: ประเมินราคา ส่งให้ร้าน",
+      "item": [
+        {
+          "name": "Create quote (estimate)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "  const j = pm.response.json();",
+                  "  const v = j.item.id;",
+                  "  if (v !== undefined) pm.collectionVariables.set('quote_id', v);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/quotes",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"print_job_id\": \"{{job_id}}\"\n}"
+            },
+            "description": "ระบบประเมินจากรูปทรงโมเดล + ค่าตั้งค่าร้าน (source = estimate)"
+          }
+        },
+        {
+          "name": "Create quote from G-code values (shop/admin)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "  const j = pm.response.json();",
+                  "  const v = j.item.id;",
+                  "  if (v !== undefined) pm.collectionVariables.set('quote_id', v);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/quotes",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"print_job_id\": \"{{job_id}}\",\n  \"print_time_sec\": 3600,\n  \"filament_g\": 10,\n  \"filament_mm\": 3300\n}"
+            },
+            "description": "ใช้ค่าจริงจาก G-code (source = gcode) ส่งได้เฉพาะ shop/admin"
+          }
+        },
+        {
+          "name": "List quotes",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/quotes",
+            "description": "กรองได้ด้วย ?status= และ ?print_job_id="
+          }
+        },
+        {
+          "name": "Get quote",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/quotes/{{quote_id}}"
+          }
+        },
+        {
+          "name": "Set quote status (shop/admin)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/quotes/{{quote_id}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"confirmed\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Send quote to shop (LINE)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
+                  "  const j = pm.response.json();",
+                  "  const v = j.item.id;",
+                  "  if (v !== undefined) pm.collectionVariables.set('notification_id', v);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/quotes/{{quote_id}}/send",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"ขอใบเสนอราคางานนี้ครับ\"\n}"
+            },
+            "description": "ต้องมีผู้ใช้ role shop ที่มี line_user_id อย่างน้อย 1 คน | ตอนนี้บันทึกเป็น pending ยังไม่ได้ยิง LINE จริง"
+          }
+        },
+        {
+          "name": "Delete quote",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/quotes/{{quote_id}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "line-notifications (การแจ้งร้านทาง LINE และคำตอบจากร้าน)",
+      "description": "การแจ้งร้านทาง LINE และคำตอบจากร้าน",
+      "item": [
+        {
+          "name": "List notifications",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/line-notifications",
+            "description": "กรองได้ด้วย ?status="
+          }
+        },
+        {
+          "name": "Get notification",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/line-notifications/{{notification_id}}"
+          }
+        },
+        {
+          "name": "Shop response (shop/admin)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/line-notifications/{{notification_id}}/response",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"shop_response\": \"accepted\",\n  \"shop_note\": \"รับงาน\"\n}"
+            },
+            "description": "accepted -> ใบเสนอราคาเป็น confirmed | rejected -> rejected | need_change -> คงเดิม"
+          }
+        }
       ]
     }
-  ]
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{access_token}}",
+        "type": "string"
+      }
+    ]
+  }
 }
