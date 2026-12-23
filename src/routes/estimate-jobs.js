@@ -28,8 +28,8 @@ const GCODE_SPEC = {
 
 const present = ({ owner_id: _o, ...row }) => ({ ...row, supports: !!row.supports });
 
-// งานพิมพ์ (print_jobs): ค่าตั้งค่าพิมพ์ + เครื่อง + วัสดุ + สถานะ G-code
-export function printJobRoutes(db, auth) {
+// งานประเมินราคา (เส้น /estimate-jobs, ตาราง print_jobs): ค่าตั้งค่าพิมพ์ + เครื่อง + วัสดุ + สถานะ G-code
+export function estimateJobRoutes(db, auth) {
   const r = Router();
   const authed = requireAuth(auth);
 
@@ -37,7 +37,7 @@ export function printJobRoutes(db, auth) {
                   JOIN model_files m ON m.id = j.model_file_id WHERE j.id = ?`;
   const load = (req) => {
     const row = db.prepare(jobSql).get(String(req.params.id));
-    if (!row || (row.owner_id !== req.user.id && !isStaff(req.user))) throw new HttpError(404, 'print job not found');
+    if (!row || (row.owner_id !== req.user.id && !isStaff(req.user))) throw new HttpError(404, 'estimate job not found');
     return row;
   };
 

@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "API_3D (gcode-price-estimator)",
-    "description": "ทดสอบ backend ที่ http://localhost:5000 | ใช้ Bearer {{access_token}} ที่ระดับ collection (Login/Register/Refresh เก็บ token ให้อัตโนมัติ)\nลำดับทดสอบ flow: auth/Login → printers/Create → materials/Create → models/Upload → print-jobs/Create → quotes/Create → quotes/Send → line-notifications/Shop response\nCreate ต่างๆ เก็บ id ลงตัวแปร (printer_id, material_id, model_id, job_id, quote_id, notification_id) ให้อัตโนมัติ\nตัวที่เขียนว่า (shop/admin) ต้องล็อกอินด้วยบัญชี role shop หรือ admin",
+    "description": "ทดสอบ backend ที่ http://localhost:5000 | ใช้ Bearer {{access_token}} ที่ระดับ collection (Login/Register/Refresh เก็บ token ให้อัตโนมัติ)\nลำดับทดสอบ flow: auth/Login → printers/Create → materials/Create → models/Upload → estimate-jobs/Create → quotes/Create → quotes/Send → line-notifications/Shop response\nCreate ต่างๆ เก็บ id ลงตัวแปร (printer_id, material_id, model_id, job_id, quote_id, notification_id) ให้อัตโนมัติ\nตัวที่เขียนว่า (shop/admin) ต้องล็อกอินด้วยบัญชี role shop หรือ admin",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -506,7 +506,7 @@
       ]
     },
     {
-      "name": "print-jobs (งานพิมพ์: ตั้งค่าพิมพ์ เลือกเครื่องและวัสดุ)",
+      "name": "estimate-jobs (งานประเมินราคา: ค่าตั้งค่าพิมพ์ เครื่อง วัสดุ และสถานะ slice)",
       "description": "งานพิมพ์: ตั้งค่าพิมพ์ เลือกเครื่องและวัสดุ",
       "item": [
         {
@@ -534,7 +534,7 @@
                 "value": "application/json"
               }
             ],
-            "url": "{{baseUrl}}/print-jobs",
+            "url": "{{baseUrl}}/estimate-jobs",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"model_file_id\": \"{{model_id}}\",\n  \"printer_id\": \"{{printer_id}}\",\n  \"material_id\": \"{{material_id}}\",\n  \"layer_height_mm\": 0.2,\n  \"infill_percent\": 20,\n  \"supports\": false,\n  \"quantity\": 1\n}"
@@ -547,7 +547,7 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": "{{baseUrl}}/print-jobs"
+            "url": "{{baseUrl}}/estimate-jobs"
           }
         },
         {
@@ -555,7 +555,7 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": "{{baseUrl}}/print-jobs/{{job_id}}"
+            "url": "{{baseUrl}}/estimate-jobs/{{job_id}}"
           }
         },
         {
@@ -568,7 +568,7 @@
                 "value": "application/json"
               }
             ],
-            "url": "{{baseUrl}}/print-jobs/{{job_id}}",
+            "url": "{{baseUrl}}/estimate-jobs/{{job_id}}",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"infill_percent\": 50\n}"
@@ -586,7 +586,7 @@
                 "value": "application/json"
               }
             ],
-            "url": "{{baseUrl}}/print-jobs/{{job_id}}/gcode",
+            "url": "{{baseUrl}}/estimate-jobs/{{job_id}}/gcode",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"gcode_status\": \"done\",\n  \"gcode_path\": \"gcode/job.gcode\"\n}"
@@ -598,7 +598,7 @@
           "request": {
             "method": "DELETE",
             "header": [],
-            "url": "{{baseUrl}}/print-jobs/{{job_id}}"
+            "url": "{{baseUrl}}/estimate-jobs/{{job_id}}"
           }
         }
       ]
@@ -787,6 +787,63 @@
               "raw": "{\n  \"shop_response\": \"accepted\",\n  \"shop_note\": \"รับงาน\"\n}"
             },
             "description": "accepted -> ใบเสนอราคาเป็น confirmed | rejected -> rejected | need_change -> คงเดิม"
+          }
+        }
+      ]
+    },
+    {
+      "name": "contact-requests (ลูกค้าส่งข้อมูลติดต่อให้ร้าน เมื่อ slice ไม่ได้)",
+      "item": [
+        {
+          "name": "Send contact to shop",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"print_job_id\": \"{{job_id}}\",\n  \"name\": \"ลูกค้าตัวอย่าง\",\n  \"phone\": \"0000000000\",\n  \"line_id\": \"example_id\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/contact-requests",
+            "description": "ใช้ได้เฉพาะงานที่ gcode_status = failed (201 ส่งแล้ว, 422 งานไม่ได้ failed, 429 ส่งซ้ำภายใน 1 นาที)"
+          }
+        }
+      ]
+    },
+    {
+      "name": "shared (ลิงก์ที่ร้านเปิด ไม่ต้องล็อกอิน ใช้ token จากข้อความแจ้งเตือน)",
+      "item": [
+        {
+          "name": "Get shared request",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/shared/requests/{{share_token}}",
+            "description": "ข้อมูลติดต่อและค่าที่เลือก (404 ถ้าผิดหรือหมดอายุ)"
+          }
+        },
+        {
+          "name": "Download shared model",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/shared/requests/{{share_token}}/file",
+            "description": "ดาวน์โหลดไฟล์โมเดล"
           }
         }
       ]

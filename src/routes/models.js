@@ -52,7 +52,8 @@ export function modelRoutes(db, auth) {
         if (ext === '3mf') message = '.3mf validation is not supported yet';
         else {
           stats = meshStats(ext === 'stl' ? parseStl(req.body) : parseObj(req.body));
-          status = stats.watertight ? 'valid' : 'invalid';
+          // ผิวไม่ปิดสนิท: ยังสร้างงานพิมพ์ได้ เพื่อให้บันทึกเป็น "ประเมินไม่ได้" ตอนคิดราคา (ดู quotes.js)
+          status = 'valid';
           if (!stats.watertight) message = 'mesh is not watertight (has holes or open edges)';
         }
       } catch (err) {

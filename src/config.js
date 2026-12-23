@@ -11,5 +11,10 @@ export const config = {
   storageDir: path.resolve(root, process.env.STORAGE_DIR ?? 'storage'),
   maxUploadMb: Number(process.env.MAX_UPLOAD_MB ?? 100),
   publicUrl: process.env.PUBLIC_URL ?? `http://localhost:${process.env.PORT ?? 5000}`,
+  slicerPath: process.env.SLICER_PATH ?? 'C:/Program Files/Prusa3D/PrusaSlicer/prusa-slicer-console.exe',
+  slicerProfile: process.env.SLICER_PROFILE || null,
+  slicerTimeoutSec: Number(process.env.SLICER_TIMEOUT_SEC ?? 180),
+  discordWebhookUrl: process.env.DISCORD_WEBHOOK_URL?.trim() || null,
+  webUrl: process.env.WEB_URL || process.env.CORS_ORIGIN || 'http://localhost:3000',
   corsOrigin: process.env.CORS_ORIGIN ?? 'http://localhost:3000',
 };

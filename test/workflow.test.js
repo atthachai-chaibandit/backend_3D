@@ -7,6 +7,24 @@ import { after, before, test } from 'node:test';
 
 process.env.STORAGE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'api3d-'));
 const { createApp } = await import('../src/app.js');
+const { SliceError, SlicerUnavailableError } = await import('../src/slicer.js');
+
+// slicer ปลอม: เทสต์นี้ตรวจ workflow ไม่ต้องมี PrusaSlicer
+let sliceMode = 'ok';
+const fakeSlice = async () => {
+  if (sliceMode === 'bad-model') throw new SliceError('no layers were detected');
+  if (sliceMode === 'no-slicer') throw new SlicerUnavailableError('PrusaSlicer not found');
+  return { print_time_sec: 1163, filament_g: 4.49, filament_mm: 1506.53 };
+};
+
+// แจ้งเตือนปลอม: เทสต์ห้ามส่งข้อความจริง
+const sent = [];
+let notifyFails = false;
+const fakeNotify = async (message) => {
+  if (notifyFails) throw new Error('down');
+  sent.push(message);
+  return 'test';
+};
 
 const schema = fs.readFileSync(new URL('../../database/schema.sqlite.sql', import.meta.url), 'utf8');
 let server, base, db;
@@ -15,7 +33,7 @@ before(() => {
   db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(schema);
-  server = createApp(db).listen(0);
+  server = createApp(db, { slice: fakeSlice, notify: fakeNotify }).listen(0);
   base = `http://localhost:${server.address().port}`;
 });
 after(() => {
@@ -89,7 +107,10 @@ test('upload model -> print job -> quote -> send -> shop responds', async () => 
   // ไฟล์เสีย/ชนิดผิด
   assert.equal((await up(cubeStl(), 'cube.txt')).status, 415);
   const holes = await up(cubeStl(20, { dropLast: true }), 'holes.stl');
-  assert.equal(holes.json.item.validation_status, 'invalid');
+  assert.equal(holes.json.item.validation_status, 'valid'); // สร้างงานได้ แต่คิดราคาจะได้ failed
+  assert.match(holes.json.item.validation_message, /watertight/);
+  const broken = await up(Buffer.from('not a model'), 'broken.stl');
+  assert.equal(broken.json.item.validation_status, 'invalid');
 
   let r = await up(cubeStl());
   assert.equal(r.status, 201);
@@ -106,20 +127,41 @@ test('upload model -> print job -> quote -> send -> shop responds', async () => 
 
   // งานพิมพ์: เครื่องเล็กเกินไปต้องไม่ผ่าน
   const small = (await call('/printers', { method: 'POST', token: tokenS, body: { name: 'Tiny', build_x_mm: 10, build_y_mm: 10, build_z_mm: 10 } })).json.item;
-  assert.equal((await call('/print-jobs', { method: 'POST', token: tokenC, body: { model_file_id: model.id, printer_id: small.id, material_id: materialId } })).status, 422);
-  assert.equal((await call('/print-jobs', { method: 'POST', token: tokenC, body: { model_file_id: holes.json.item.id, printer_id: printerId, material_id: materialId } })).status, 422);
+  assert.equal((await call('/estimate-jobs', { method: 'POST', token: tokenC, body: { model_file_id: model.id, printer_id: small.id, material_id: materialId } })).status, 422);
+  assert.equal((await call('/estimate-jobs', { method: 'POST', token: tokenC, body: { model_file_id: broken.json.item.id, printer_id: printerId, material_id: materialId } })).status, 422);
 
-  r = await call('/print-jobs', { method: 'POST', token: tokenC, body: { model_file_id: model.id, printer_id: printerId, material_id: materialId, infill_percent: 20, quantity: 1 } });
+  r = await call('/estimate-jobs', { method: 'POST', token: tokenC, body: { model_file_id: model.id, printer_id: printerId, material_id: materialId, infill_percent: 20, quantity: 1 } });
   assert.equal(r.status, 201);
   const job = r.json.item;
 
-  // ประเมินราคาจากรูปทรง: เปลือก 2.88 + ในเนื้อ (8-2.88)*0.2 = 3.904 cm3 -> 4.84 g
-  r = await call('/quotes', { method: 'POST', token: tokenC, body: { print_job_id: job.id } });
+  // slice ไม่ได้เพราะโมเดล -> failed / ระบบ slicer ล่ม -> 503 และไม่โทษโมเดล
+  const status = () => db.prepare('SELECT gcode_status, gcode_error FROM print_jobs WHERE id = ?').get(job.id);
+  const ask = () => call('/quotes', { method: 'POST', token: tokenC, body: { print_job_id: job.id } });
+  sliceMode = 'bad-model';
+  assert.equal((await ask()).status, 422);
+  assert.equal(status().gcode_status, 'failed');
+  sliceMode = 'no-slicer';
+  assert.equal((await ask()).status, 503);
+  assert.equal(status().gcode_status, 'pending');
+  sliceMode = 'ok';
+
+  r = await ask();
   assert.equal(r.status, 201);
   const quote = r.json.item;
-  assert.equal(quote.source, 'estimate');
-  assert.ok(Math.abs(quote.filament_g - 4.84) < 0.01, `filament_g=${quote.filament_g}`);
-  assert.ok(quote.total_price > quote.labor_cost);
+  assert.equal(quote.source, 'gcode');
+  assert.equal(quote.filament_g, 4.49);
+  assert.equal(status().gcode_status, 'done');
+
+  // เมชไม่ปิดผิว -> ประเมินไม่ได้ โดยไม่เรียก slicer
+  const hj = (await call('/estimate-jobs', { method: 'POST', token: tokenC, body: { model_file_id: holes.json.item.id, printer_id: printerId, material_id: materialId } })).json.item;
+  assert.equal((await call('/quotes', { method: 'POST', token: tokenC, body: { print_job_id: hj.id } })).status, 422);
+  assert.equal(db.prepare('SELECT gcode_status FROM print_jobs WHERE id = ?').get(hj.id).gcode_status, 'failed');
+
+  // จำนวน 3 ชิ้น = เวลาและน้ำหนัก 3 เท่า
+  const three = (await call('/estimate-jobs', { method: 'POST', token: tokenC, body: { model_file_id: model.id, printer_id: printerId, material_id: materialId, quantity: 3 } })).json.item;
+  const q3 = (await call('/quotes', { method: 'POST', token: tokenC, body: { print_job_id: three.id } })).json.item;
+  assert.equal(q3.print_time_sec, 3489);
+  assert.equal(q3.filament_g, 13.47);
 
   // ลูกค้าส่งค่า G-code เองไม่ได้ แต่ร้านส่งได้
   assert.equal((await call('/quotes', { method: 'POST', token: tokenC, body: { print_job_id: job.id, print_time_sec: 1, filament_g: 1 } })).status, 403);
@@ -156,4 +198,45 @@ test('upload model -> print job -> quote -> send -> shop responds', async () => 
   // ลบโมเดล -> งาน ใบเสนอราคา และการแจ้งเตือนถูกลบตาม (CASCADE)
   assert.equal((await call(`/models/${model.id}`, { method: 'DELETE', token: tokenC })).status, 204);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM line_notifications').get().n, 0);
+});
+
+test('contact-requests: only the owner of a failed job can notify the shop', async () => {
+  const owner = await register('cr1@x.co', '0833333331');
+  const other = await register('cr2@x.co', '0833333332');
+  const uid = owner.user.id;
+  const printer = db.prepare('SELECT id FROM printers LIMIT 1').get().id;
+  const material = db.prepare('SELECT id FROM materials LIMIT 1').get().id;
+  const model = db
+    .prepare(`INSERT INTO model_files (user_id, original_name, storage_path, file_ext, file_size_bytes, checksum_sha256)
+              VALUES (?, 'open.stl', 'x', 'stl', 1, 'x') RETURNING id`)
+    .get(uid).id;
+  const job = db
+    .prepare('INSERT INTO print_jobs (model_file_id, printer_id, material_id) VALUES (?, ?, ?) RETURNING id')
+    .get(model, printer, material).id;
+  const send = (token) =>
+    call('/contact-requests', { method: 'POST', token, body: { print_job_id: job, name: 'A\nB', phone: '0800000000' } });
+
+  assert.equal((await send()).status, 401);
+  assert.equal((await send(other.access_token)).status, 404);
+  assert.equal((await send(owner.access_token)).status, 422);
+  db.prepare("UPDATE print_jobs SET gcode_status = 'failed', gcode_error = 'not watertight' WHERE id = ?").run(job);
+  notifyFails = true;
+  assert.equal((await send(owner.access_token)).status, 502);
+  notifyFails = false;
+  assert.equal((await send(owner.access_token)).status, 201);
+  assert.equal((await send(owner.access_token)).status, 429);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /ชื่อ: A B\nโทร: 0800000000\nLINE ID: -\nโมเดล: open\.stl\n/);
+  assert.match(sent[0], /\nhttps?:\/\/\S+\/th\/shop-request\/[\w-]+$/);
+
+  const token = sent[0].match(/shop-request\/([\w-]+)/)[1];
+  const shared = await call(`/shared/requests/${token}`);
+  assert.equal(shared.status, 200);
+  assert.equal(shared.json.item.name, 'A B');
+  assert.equal(shared.json.item.phone, '0800000000');
+  assert.equal(shared.json.item.original_name, 'open.stl');
+  assert.equal(shared.json.item.storage_path, undefined);
+  assert.equal((await call('/shared/requests/wrong')).status, 404);
+  db.prepare("UPDATE contact_requests SET expires_at = datetime('now', '-1 minute')").run();
+  assert.equal((await call(`/shared/requests/${token}`)).status, 404);
 });

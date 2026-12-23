@@ -2,15 +2,19 @@ import cors from 'cors';
 import express from 'express';
 import { createAuthService } from './auth-service.js';
 import { config } from './config.js';
+import { sliceModel } from './slicer.js';
 import { authRoutes } from './routes/auth.js';
 import { catalogRoutes, MATERIAL_SPEC, PRINTER_SPEC } from './routes/catalog.js';
 import { lineNotificationRoutes } from './routes/line-notifications.js';
+import { notifyShop } from './notify.js';
+import { contactRequestRoutes } from './routes/contact-requests.js';
 import { modelRoutes } from './routes/models.js';
-import { printJobRoutes } from './routes/print-jobs.js';
+import { estimateJobRoutes } from './routes/estimate-jobs.js';
 import { quoteRoutes } from './routes/quotes.js';
+import { sharedRoutes } from './routes/shared.js';
 import { settingsRoutes } from './routes/settings.js';
 
-export function createApp(db) {
+export function createApp(db, { slice = sliceModel, notify = notifyShop } = {}) {
   const app = express();
   const auth = createAuthService(db);
 
@@ -23,7 +27,7 @@ export function createApp(db) {
       res.on('finish', () => {
         const ms = Number(process.hrtime.bigint() - start) / 1e6;
         console.log(
-          `${new Date().toISOString()} ${req.method} ${req.originalUrl} -> ${res.statusCode} ` +
+          `${new Date().toISOString()} ${req.method} ${req.originalUrl.replace(/(\/shared\/requests\/)[^/?]+/, '$1***')} -> ${res.statusCode} ` +
             `${ms.toFixed(0)}ms origin=${req.get('origin') ?? '-'} auth=${req.get('authorization') ? 'yes' : 'no'}`,
         );
       });
@@ -39,8 +43,10 @@ export function createApp(db) {
   app.use('/printers', catalogRoutes({ db, auth, table: 'printers', spec: PRINTER_SPEC, label: 'printer' }));
   app.use('/materials', catalogRoutes({ db, auth, table: 'materials', spec: MATERIAL_SPEC, label: 'material' }));
   app.use('/models', modelRoutes(db, auth));
-  app.use('/print-jobs', printJobRoutes(db, auth));
-  app.use('/quotes', quoteRoutes(db, auth));
+  app.use('/estimate-jobs', estimateJobRoutes(db, auth));
+  app.use('/contact-requests', contactRequestRoutes(db, auth, notify));
+  app.use('/shared', sharedRoutes(db));
+  app.use('/quotes', quoteRoutes(db, auth, slice));
   app.use('/line-notifications', lineNotificationRoutes(db, auth));
 
   app.use((_req, res) => res.status(404).json({ error: 'not found' }));

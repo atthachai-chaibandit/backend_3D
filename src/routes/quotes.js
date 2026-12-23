@@ -1,9 +1,11 @@
+import path from 'node:path';
 import { Router } from 'express';
 import { isStaff, parseFields } from '../fields.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { calcQuote } from '../pricing.js';
 import { HttpError } from '../validate.js';
 import { config } from '../config.js';
+import { SliceError, SlicerUnavailableError } from '../slicer.js';
 import { sqlTime } from '../tokens.js';
 
 const CREATE_SPEC = {
@@ -23,7 +25,7 @@ const SEND_SPEC = {
 const present = ({ owner_id: _o, ...row }) => row;
 
 // ใบเสนอราคา (quotes) + ส่งให้ร้านทาง LINE (สร้างแถวใน line_notifications)
-export function quoteRoutes(db, auth) {
+export function quoteRoutes(db, auth, slice) {
   const r = Router();
   const authed = requireAuth(auth);
 
@@ -36,7 +38,52 @@ export function quoteRoutes(db, auth) {
     return row;
   };
 
-  r.post('/', authed, (req, res) => {
+  const setGcode = db.prepare('UPDATE print_jobs SET gcode_status = ?, gcode_path = ?, gcode_error = ? WHERE id = ?');
+
+  // slice งานพิมพ์แล้วคืนค่าที่ใช้คิดราคา (ค่ารวมทุกชิ้น)
+  const sliceJob = async (job, model, printer, material) => {
+    if (model.validation_status === 'invalid') throw new HttpError(422, 'model file is invalid');
+    if (job.gcode_status === 'generating') throw new HttpError(409, 'G-code is being generated');
+    // ค่าตั้งผิด ไม่ใช่ความผิดของโมเดล จึงไม่บันทึกเป็น failed
+    if (job.layer_height_mm > printer.nozzle_mm)
+      throw new HttpError(422, `layer height cannot exceed the nozzle size (${printer.nozzle_mm} mm)`);
+
+    // ผิวไม่ปิด: PrusaSlicer ยัง slice ได้โดยไม่ฟ้อง แต่ได้เส้นน้อยผิดปกติ (ราคาถูกเกินจริง) จึงไม่ปล่อยให้คิดราคา
+    if (model.validation_message?.includes('not watertight')) {
+      setGcode.run('failed', null, model.validation_message, job.id);
+      throw new HttpError(422, `cannot estimate this model: ${model.validation_message}`);
+    }
+
+    const rel = `gcode/${job.id}.gcode`;
+    setGcode.run('generating', null, null, job.id);
+    try {
+      const g = await slice({
+        modelPath: path.join(config.storageDir, model.storage_path),
+        outPath: path.join(config.storageDir, rel),
+        job, printer, material,
+      });
+      setGcode.run('done', rel, null, job.id);
+      // slice ทีละ 1 ชิ้น แล้วคูณจำนวน
+      return {
+        print_time_sec: g.print_time_sec * job.quantity,
+        filament_g: g.filament_g * job.quantity,
+        filament_mm: g.filament_mm == null ? null : g.filament_mm * job.quantity,
+      };
+    } catch (err) {
+      if (err instanceof SliceError) {
+        setGcode.run('failed', null, err.message, job.id);
+        throw new HttpError(422, `cannot estimate this model: ${err.message}`);
+      }
+      setGcode.run('pending', null, null, job.id);
+      if (err instanceof SlicerUnavailableError) {
+        console.error(`slicer unavailable: ${err.message}`);
+        throw new HttpError(503, 'price calculation is temporarily unavailable');
+      }
+      throw err;
+    }
+  };
+
+  r.post('/', authed, async (req, res) => {
     const d = parseFields(req.body, CREATE_SPEC);
     const hasOverride = d.print_time_sec !== undefined || d.filament_g !== undefined || d.filament_mm !== undefined;
     if (hasOverride) {
@@ -50,26 +97,19 @@ export function quoteRoutes(db, auth) {
         `SELECT j.*, m.user_id AS owner_id FROM print_jobs j JOIN model_files m ON m.id = j.model_file_id WHERE j.id = ?`,
       )
       .get(d.print_job_id);
-    if (!job || (job.owner_id !== req.user.id && !isStaff(req.user))) throw new HttpError(404, 'print job not found');
+    if (!job || (job.owner_id !== req.user.id && !isStaff(req.user))) throw new HttpError(404, 'estimate job not found');
 
     const model = db.prepare('SELECT * FROM model_files WHERE id = ?').get(job.model_file_id);
     const printer = db.prepare('SELECT * FROM printers WHERE id = ?').get(job.printer_id);
     const material = db.prepare('SELECT * FROM materials WHERE id = ?').get(job.material_id);
     const settings = db.prepare('SELECT * FROM shop_settings WHERE id = 1').get();
 
-    let volumeCm3 = 0;
-    let areaCm2 = 0;
-    if (!hasOverride) {
-      if (model.validation_status !== 'valid' || model.volume_cm3 == null)
-        throw new HttpError(422, 'model is not validated, cannot estimate');
-      volumeCm3 = model.volume_cm3;
-      areaCm2 = model.area_cm2 ?? estimateArea(model);
-    }
+    // ร้านส่งค่าเองได้ ไม่งั้นระบบ slice โมเดลเอง
+    const override = hasOverride
+      ? { print_time_sec: d.print_time_sec, filament_g: d.filament_g, filament_mm: d.filament_mm }
+      : await sliceJob(job, model, printer, material);
 
-    const q = calcQuote({
-      volumeCm3, areaCm2, job, material, printer, settings,
-      override: hasOverride ? { print_time_sec: d.print_time_sec, filament_g: d.filament_g, filament_mm: d.filament_mm } : null,
-    });
+    const q = calcQuote({ job, material, printer, settings, override });
     const cols = ['print_job_id', ...Object.keys(q)];
     const row = db
       .prepare(`INSERT INTO quotes (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')}) RETURNING *`)
@@ -143,10 +183,4 @@ export function quoteRoutes(db, auth) {
   });
 
   return r;
-}
-
-// model_files ไม่ได้เก็บพื้นที่ผิว: ถ้าไม่มี ประมาณจากกล่องขนาดของโมเดล
-function estimateArea(m) {
-  const [x, y, z] = [m.size_x_mm, m.size_y_mm, m.size_z_mm];
-  return (2 * (x * y + y * z + x * z)) / 100;
 }
