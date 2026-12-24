@@ -27,6 +27,9 @@ export function buildSlicerArgs({ modelPath, outPath, job, printer, material, pr
     // ---- จากฟอร์มตั้งค่าการพิมพ์ (print_jobs) ----
     '--layer-height', String(job.layer_height_mm),
     '--fill-density', `${job.infill_percent}%`,
+    '--perimeters', String(job.wall_count ?? 3),
+    '--top-solid-layers', String(job.shell_layers ?? 3),
+    '--bottom-solid-layers', String(job.shell_layers ?? 3),
   ];
   // infill 100% ใช้ลายเริ่มต้นไม่ได้ ต้องเป็นเส้นตรง
   if (job.infill_percent >= 100) args.push('--fill-pattern', 'rectilinear');

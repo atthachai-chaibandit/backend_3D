@@ -14,7 +14,16 @@ const publicUser = (u) => ({
 });
 
 export function createAuthService(db) {
+  // ฐานข้อมูลเดิมยังไม่มีคอลัมน์นี้ จึงเพิ่มให้ครั้งเดียว และถือว่า user เก่าเคยล็อกอินแล้ว
+  const hasLastLogin = db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'last_login_at');
+  if (!hasLastLogin) {
+    transaction(db, () => {
+      db.exec("ALTER TABLE users ADD COLUMN last_login_at TEXT; UPDATE users SET last_login_at = datetime('now');");
+    });
+  }
+
   const q = {
+    touchLogin: db.prepare("UPDATE users SET last_login_at = datetime('now') WHERE id = ?"),
     userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
     userById: db.prepare('SELECT * FROM users WHERE id = ?'),
     insertUser: db.prepare(
@@ -100,7 +109,40 @@ export function createAuthService(db) {
         throw new HttpError(401, 'invalid email or password');
       }
       if (!process.env.NODE_TEST_CONTEXT) console.log(`[login] ok: ${user.email}`);
-      return transaction(db, () => ({ user: publicUser(user), ...issueTokens(user.id, meta).tokens }));
+      return transaction(db, () => {
+        const firstLogin = user.last_login_at === null; // ค่าก่อนอัปเดต
+        q.touchLogin.run(user.id);
+        return { user: publicUser(user), first_login: firstLogin, ...issueTokens(user.id, meta).tokens };
+      });
+    },
+
+    updateProfile(userId, fields) {
+      // ชื่อคอลัมน์มาจาก parseProfile ซึ่งรับเฉพาะ name, phone, line_id
+      const cols = Object.keys(fields);
+      try {
+        const user = db
+          .prepare(`UPDATE users SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE id = ? RETURNING *`)
+          .get(...Object.values(fields), userId);
+        return publicUser(user);
+      } catch (err) {
+        if (String(err.message).includes('UNIQUE')) throw new HttpError(409, 'phone already registered');
+        throw err;
+      }
+    },
+
+    // เปลี่ยนแล้วออกจากระบบทุกเครื่อง แล้วออก token ชุดใหม่ให้เครื่องที่สั่งเปลี่ยน
+    async changePassword(userId, current, next, meta) {
+      const user = q.userById.get(userId);
+      // ใช้ 422 ไม่ใช่ 401 หน้าเว็บจะได้ไม่เข้าใจว่า token หมดอายุ
+      if (!(await bcrypt.compare(current, user.password_hash)))
+        throw new HttpError(422, 'current password is incorrect');
+      const hash = await bcrypt.hash(next, 12);
+      return transaction(db, () => {
+        db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, userId);
+        q.revokeAllAccess.run(userId);
+        q.revokeAllRefresh.run(userId);
+        return issueTokens(userId, meta).tokens;
+      });
     },
 
     // rotation: refresh token ใช้ได้ครั้งเดียว

@@ -7,6 +7,8 @@ const CONFIG_SPEC = {
   layer_height_mm: { type: 'number', min: 0.05, max: 0.6 },
   infill_percent: { type: 'int', min: 0, max: 100 },
   supports: { type: 'boolean' },
+  wall_count: { type: 'int', min: 1, max: 10 },
+  shell_layers: { type: 'int', min: 1, max: 20 }, // จำนวนชั้นทึบ ใช้ทั้งด้านบนและด้านล่าง
   quantity: { type: 'int', min: 1, max: 1000 },
 };
 const CREATE_SPEC = {
@@ -32,6 +34,10 @@ const present = ({ owner_id: _o, ...row }) => ({ ...row, supports: !!row.support
 export function estimateJobRoutes(db, auth) {
   const r = Router();
   const authed = requireAuth(auth);
+  // ฐานข้อมูลเดิมยังไม่มีคอลัมน์เหล่านี้ เพิ่มให้ครั้งเดียว ค่าเริ่มต้น 3 ตรงกับที่ PrusaSlicer ใช้อยู่เดิม
+  const have = db.prepare('PRAGMA table_info(print_jobs)').all().map((c) => c.name);
+  for (const col of ['wall_count', 'shell_layers'])
+    if (!have.includes(col)) db.exec(`ALTER TABLE print_jobs ADD COLUMN ${col} INTEGER NOT NULL DEFAULT 3`);
 
   const jobSql = `SELECT j.*, m.user_id AS owner_id FROM print_jobs j
                   JOIN model_files m ON m.id = j.model_file_id WHERE j.id = ?`;
@@ -71,14 +77,20 @@ export function estimateJobRoutes(db, auth) {
   });
 
   r.get('/', authed, (req, res) => {
-    const base = `SELECT j.* FROM print_jobs j JOIN model_files m ON m.id = j.model_file_id`;
+    // shop_notified = ลูกค้ากดส่งข้อมูลให้ร้านสำหรับงานนี้แล้ว
+    const base = `SELECT j.*, EXISTS(SELECT 1 FROM contact_requests c WHERE c.print_job_id = j.id) AS shop_notified
+                  FROM print_jobs j JOIN model_files m ON m.id = j.model_file_id`;
     const rows = isStaff(req.user)
       ? db.prepare(`${base} ORDER BY j.created_at DESC`).all()
       : db.prepare(`${base} WHERE m.user_id = ? ORDER BY j.created_at DESC`).all(req.user.id);
-    res.json({ items: rows.map(present) });
+    res.json({ items: rows.map((row) => ({ ...present(row), shop_notified: !!row.shop_notified })) });
   });
 
-  r.get('/:id', authed, (req, res) => res.json({ item: present(load(req)) }));
+  r.get('/:id', authed, (req, res) => {
+    const job = load(req);
+    const notified = !!db.prepare('SELECT 1 FROM contact_requests WHERE print_job_id = ?').get(job.id);
+    res.json({ item: { ...present(job), shop_notified: notified } });
+  });
 
   // แก้ค่าตั้งค่า: G-code เดิมใช้ไม่ได้แล้ว ต้องสร้างใหม่
   r.put('/:id', authed, (req, res) => {

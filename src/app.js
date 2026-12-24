@@ -2,6 +2,7 @@ import cors from 'cors';
 import express from 'express';
 import { createAuthService } from './auth-service.js';
 import { config } from './config.js';
+import { limitConcurrency } from './queue.js';
 import { sliceModel } from './slicer.js';
 import { authRoutes } from './routes/auth.js';
 import { catalogRoutes, MATERIAL_SPEC, PRINTER_SPEC } from './routes/catalog.js';
@@ -46,7 +47,7 @@ export function createApp(db, { slice = sliceModel, notify = notifyShop } = {}) 
   app.use('/estimate-jobs', estimateJobRoutes(db, auth));
   app.use('/contact-requests', contactRequestRoutes(db, auth, notify));
   app.use('/shared', sharedRoutes(db));
-  app.use('/quotes', quoteRoutes(db, auth, slice));
+  app.use('/quotes', quoteRoutes(db, auth, limitConcurrency(slice, config.sliceConcurrency)));
   app.use('/line-notifications', lineNotificationRoutes(db, auth));
 
   app.use((_req, res) => res.status(404).json({ error: 'not found' }));

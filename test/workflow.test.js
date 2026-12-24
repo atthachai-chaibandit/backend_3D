@@ -8,6 +8,8 @@ import { after, before, test } from 'node:test';
 process.env.STORAGE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'api3d-'));
 const { createApp } = await import('../src/app.js');
 const { SliceError, SlicerUnavailableError } = await import('../src/slicer.js');
+const { limitConcurrency } = await import('../src/queue.js');
+const { cleanupExpired } = await import('../src/cleanup.js');
 
 // slicer ปลอม: เทสต์นี้ตรวจ workflow ไม่ต้องมี PrusaSlicer
 let sliceMode = 'ok';
@@ -219,6 +221,8 @@ test('contact-requests: only the owner of a failed job can notify the shop', asy
   assert.equal((await send()).status, 401);
   assert.equal((await send(other.access_token)).status, 404);
   assert.equal((await send(owner.access_token)).status, 422);
+  const listed = async () => (await call('/estimate-jobs', { token: owner.access_token })).json.items.find((j) => j.id === job);
+  assert.equal((await listed()).shop_notified, false);
   db.prepare("UPDATE print_jobs SET gcode_status = 'failed', gcode_error = 'not watertight' WHERE id = ?").run(job);
   notifyFails = true;
   assert.equal((await send(owner.access_token)).status, 502);
@@ -226,6 +230,8 @@ test('contact-requests: only the owner of a failed job can notify the shop', asy
   assert.equal((await send(owner.access_token)).status, 201);
   assert.equal((await send(owner.access_token)).status, 429);
   assert.equal(sent.length, 1);
+  assert.equal((await listed()).shop_notified, true);
+  assert.equal((await call(`/estimate-jobs/${job}`, { token: owner.access_token })).json.item.shop_notified, true);
   assert.match(sent[0], /ชื่อ: A B\nโทร: 0800000000\nLINE ID: -\nโมเดล: open\.stl\n/);
   assert.match(sent[0], /\nhttps?:\/\/\S+\/th\/shop-request\/[\w-]+$/);
 
@@ -239,4 +245,109 @@ test('contact-requests: only the owner of a failed job can notify the shop', asy
   assert.equal((await call('/shared/requests/wrong')).status, 404);
   db.prepare("UPDATE contact_requests SET expires_at = datetime('now', '-1 minute')").run();
   assert.equal((await call(`/shared/requests/${token}`)).status, 404);
+});
+
+test('login: first_login is true only on the first login', async () => {
+  await register('first@x.co', '0844444441');
+  const login = () => call('/auth/login', { method: 'POST', body: { email: 'first@x.co', password: 'password123' } });
+  assert.equal((await login()).json.first_login, true);
+  assert.equal((await login()).json.first_login, false);
+});
+
+test('queue: at most 2 slices run at once, the rest wait in order', async () => {
+  let active = 0;
+  let peak = 0;
+  const order = [];
+  const run = limitConcurrency(async (n) => {
+    peak = Math.max(peak, ++active);
+    order.push(n);
+    await new Promise((r) => setTimeout(r, 10));
+    active--;
+    if (n === 1) throw new Error('boom'); // งานพังต้องคืนช่องให้คิวถัดไป
+    return n;
+  }, 2);
+  const results = await Promise.allSettled([1, 2, 3, 4, 5].map((n) => run(n)));
+  assert.equal(peak, 2);
+  assert.deepEqual(order, [1, 2, 3, 4, 5]);
+  assert.deepEqual(results.map((r) => r.status), ['rejected', 'fulfilled', 'fulfilled', 'fulfilled', 'fulfilled']);
+});
+
+test('cleanup: expired quotes lose their G-code, live and confirmed ones keep it', async () => {
+  const uid = (await register('cl@x.co', '0855555551')).user.id;
+  const printer = db.prepare('SELECT id FROM printers LIMIT 1').get().id;
+  const material = db.prepare('SELECT id FROM materials LIMIT 1').get().id;
+  const model = db
+    .prepare(`INSERT INTO model_files (user_id, original_name, storage_path, file_ext, file_size_bytes, checksum_sha256)
+              VALUES (?, 'c.stl', 'x', 'stl', 1, 'x') RETURNING id`)
+    .get(uid).id;
+  const dir = path.join(process.env.STORAGE_DIR, 'gcode');
+  fs.mkdirSync(dir, { recursive: true });
+  const old = new Date(Date.now() - 10 * 86_400_000);
+  const file = (id) => path.join(dir, `${id}.gcode`);
+  const make = (days, status) => {
+    const id = db
+      .prepare(`INSERT INTO print_jobs (model_file_id, printer_id, material_id, gcode_status) VALUES (?, ?, ?, 'done') RETURNING id`)
+      .get(model, printer, material).id;
+    db.prepare('UPDATE print_jobs SET gcode_path = ? WHERE id = ?').run(`gcode/${id}.gcode`, id);
+    db.prepare(`INSERT INTO quotes (print_job_id, print_time_sec, filament_g, total_price, status, created_at)
+                VALUES (?, 1, 1, 1, ?, datetime('now', ?))`).run(id, status, `-${days} days`);
+    fs.writeFileSync(file(id), 'G1');
+    fs.utimesSync(file(id), old, old);
+    return id;
+  };
+  const expired = make(8, 'quoted');
+  const live = make(6, 'quoted');
+  const confirmed = make(30, 'confirmed');
+  fs.writeFileSync(file('orphan'), 'G1');
+  fs.utimesSync(file('orphan'), old, old);
+
+  await cleanupExpired(db, { ttlDays: 7 });
+
+  const job = (id) => db.prepare('SELECT gcode_path FROM print_jobs WHERE id = ?').get(id);
+  const quote = (id) => db.prepare('SELECT status FROM quotes WHERE print_job_id = ?').get(id);
+  assert.equal(fs.existsSync(file(expired)), false);
+  assert.equal(job(expired).gcode_path, null);
+  assert.equal(quote(expired).status, 'expired');
+  assert.equal(fs.existsSync(file(live)), true);
+  assert.equal(quote(live).status, 'quoted');
+  assert.equal(fs.existsSync(file(confirmed)), true);
+  assert.equal(quote(confirmed).status, 'confirmed');
+  assert.equal(fs.existsSync(file('orphan')), false);
+});
+
+test('profile: update own name/phone/line_id only', async () => {
+  const me = await register('pf1@x.co', '0866666661');
+  await register('pf2@x.co', '0866666662');
+  const patch = (body, token = me.access_token) => call('/auth/me', { method: 'PATCH', token, body });
+
+  assert.equal((await patch({ name: 'x' }, null)).status, 401);
+  assert.equal((await patch({})).status, 400);
+  assert.equal((await patch({ role: 'admin' })).status, 400);
+  assert.equal((await patch({ email: 'new@x.co' })).status, 400);
+  assert.equal((await patch({ name: ' ' })).status, 400);
+  assert.equal((await patch({ phone: 'abc' })).status, 400);
+  assert.equal((await patch({ phone: '0866666662' })).status, 409);
+  const r = await patch({ name: 'New Name', phone: '086-666-6663', line_id: '' });
+  assert.equal(r.status, 200);
+  assert.deepEqual(
+    [r.json.user.name, r.json.user.phone, r.json.user.line_id, r.json.user.role],
+    ['New Name', '0866666663', null, 'customer'],
+  );
+  assert.equal(r.json.user.password_hash, undefined);
+});
+
+test('password: change needs the current one and signs out other sessions', async () => {
+  const me = await register('pw@x.co', '0877777771');
+  const change = (current_password, new_password) =>
+    call('/auth/password', { method: 'POST', token: me.access_token, body: { current_password, new_password } });
+  const login = (password) => call('/auth/login', { method: 'POST', body: { email: 'pw@x.co', password } });
+
+  assert.equal((await change('wrong-password', 'newpassword1')).status, 422);
+  assert.equal((await change('password123', 'short')).status, 400);
+  const r = await change('password123', 'newpassword1');
+  assert.equal(r.status, 200);
+  assert.equal((await call('/auth/me', { token: me.access_token })).status, 401);
+  assert.equal((await call('/auth/me', { token: r.json.access_token })).status, 200);
+  assert.equal((await login('password123')).status, 401);
+  assert.equal((await login('newpassword1')).status, 200);
 });

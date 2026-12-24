@@ -14,7 +14,11 @@ export const config = {
   slicerPath: process.env.SLICER_PATH ?? 'C:/Program Files/Prusa3D/PrusaSlicer/prusa-slicer-console.exe',
   slicerProfile: process.env.SLICER_PROFILE || null,
   slicerTimeoutSec: Number(process.env.SLICER_TIMEOUT_SEC ?? 180),
+  sliceConcurrency: Math.max(1, Math.trunc(Number(process.env.SLICE_CONCURRENCY)) || 2),
+  quoteTtlDays: Number(process.env.QUOTE_TTL_DAYS) || 7,
   discordWebhookUrl: process.env.DISCORD_WEBHOOK_URL?.trim() || null,
   webUrl: process.env.WEB_URL || process.env.CORS_ORIGIN || 'http://localhost:3000',
+  lineToken: process.env.LINE_CHANNEL_ACCESS_TOKEN?.trim() || null,
+  lineShopUserId: process.env.LINE_SHOP_USER_ID?.trim() || null,
   corsOrigin: process.env.CORS_ORIGIN ?? 'http://localhost:3000',
 };

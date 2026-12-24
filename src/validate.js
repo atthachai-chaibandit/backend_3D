@@ -24,6 +24,39 @@ export function parseRegister(body = {}) {
   return { name, email, phone, lineId, password };
 }
 
+// แก้โปรไฟล์: ส่งเฉพาะฟิลด์ที่จะแก้ กติกาเดียวกับตอนสมัคร (อีเมลและ role แก้ไม่ได้)
+export function parseProfile(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body))
+    throw new HttpError(400, 'body must be a JSON object');
+  const unknown = Object.keys(body).filter((k) => !['name', 'phone', 'line_id'].includes(k));
+  if (unknown.length) throw new HttpError(400, `unknown field: ${unknown.join(', ')}`);
+
+  const out = {};
+  if (body.name !== undefined) {
+    out.name = String(body.name ?? '').trim();
+    if (!out.name || out.name.length > 150) throw new HttpError(400, 'name is required (max 150 chars)');
+  }
+  if (body.phone !== undefined) {
+    out.phone = String(body.phone ?? '').replace(/[\s-]/g, '');
+    if (!/^\+?\d{9,15}$/.test(out.phone)) throw new HttpError(400, 'invalid phone');
+  }
+  if (body.line_id !== undefined) {
+    out.line_id = String(body.line_id ?? '').trim() || null;
+    if (out.line_id && out.line_id.length > 100) throw new HttpError(400, 'line_id too long');
+  }
+  if (!Object.keys(out).length) throw new HttpError(400, 'no fields to update');
+  return out;
+}
+
+export function parsePasswordChange(body = {}) {
+  const current = String(body.current_password ?? '');
+  const next = String(body.new_password ?? '');
+  if (!current) throw new HttpError(400, 'current_password is required');
+  if (next.length < 8 || next.length > 72) throw new HttpError(400, 'password must be 8-72 characters');
+  if (next === current) throw new HttpError(400, 'new password must be different');
+  return { current, next };
+}
+
 // ชื่อฟิลด์ -> [min, max] ของ shop_settings
 const SETTING_RANGES = {
   electricity_per_kwh: [0, 1000],

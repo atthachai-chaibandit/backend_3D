@@ -1,19 +1,41 @@
 import { config } from './config.js';
 
-// ส่งข้อความแจ้งเตือนร้าน คืนชื่อช่องทางที่ใช้
-// ตอนนี้รองรับ Discord webhook ถ้าไม่ได้ตั้งค่าไว้จะพิมพ์ออก console แทน (LINE เพิ่มที่ไฟล์นี้ภายหลัง)
-export async function notifyShop(message, { webhookUrl = config.discordWebhookUrl } = {}) {
-  if (!webhookUrl) {
-    console.log(`[notify] ยังไม่ได้ตั้งค่าช่องทาง ข้อความคือ:\n${message}`);
-    return 'console';
-  }
-  const res = await fetch(webhookUrl, {
+const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
+
+async function post(url, body, headers, label) {
+  const res = await fetch(url, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    // allowed_mentions ว่าง: กันข้อความจากลูกค้าแท็ก @everyone
-    body: JSON.stringify({ content: message.slice(0, 2000), allowed_mentions: { parse: [] } }),
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify(body),
     signal: AbortSignal.timeout(10_000),
   });
-  if (!res.ok) throw new Error(`Discord webhook returned HTTP ${res.status}`);
-  return 'discord';
+  if (!res.ok) throw new Error(`${label} returned HTTP ${res.status}`);
+}
+
+// ส่งข้อความแจ้งเตือนร้าน คืนชื่อช่องทางที่ใช้
+// ลำดับ: LINE (ต้องมีทั้ง token และ user ID) -> Discord webhook -> พิมพ์ออก console
+export async function notifyShop(
+  message,
+  {
+    lineToken = config.lineToken,
+    lineTo = config.lineShopUserId,
+    webhookUrl = config.discordWebhookUrl,
+  } = {},
+) {
+  if (lineToken && lineTo) {
+    await post(
+      LINE_PUSH_URL,
+      { to: lineTo, messages: [{ type: 'text', text: message.slice(0, 5000) }] },
+      { authorization: `Bearer ${lineToken}` },
+      'LINE push',
+    );
+    return 'line';
+  }
+  if (webhookUrl) {
+    // allowed_mentions ว่าง: กันข้อความจากลูกค้าแท็ก @everyone
+    await post(webhookUrl, { content: message.slice(0, 2000), allowed_mentions: { parse: [] } }, {}, 'Discord webhook');
+    return 'discord';
+  }
+  console.log(`[notify] ยังไม่ได้ตั้งค่าช่องทาง ข้อความคือ:\n${message}`);
+  return 'console';
 }

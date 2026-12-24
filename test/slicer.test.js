@@ -18,6 +18,11 @@ test('buildSlicerArgs: ค่าจากเครื่อง วัสดุ �
   assert.equal(after('--center'), '128,128');
   assert.equal(after('--fill-density'), '100%');
   assert.equal(after('--fill-pattern'), 'rectilinear');
+  assert.equal(after('--perimeters'), '3'); // ไม่ส่งมา = ค่าเริ่มต้น
+  const b = buildSlicerArgs({ modelPath: 'm.stl', outPath: 'o.gcode', job: { ...job, wall_count: 5, shell_layers: 7 }, printer, material });
+  assert.equal(b[b.indexOf('--perimeters') + 1], '5');
+  assert.equal(b[b.indexOf('--top-solid-layers') + 1], '7');
+  assert.equal(b[b.indexOf('--bottom-solid-layers') + 1], '7');
   assert.ok(a.includes('--support-material'));
   assert.equal(a.at(-1), 'm.stl');
 });
@@ -31,6 +36,9 @@ test('PrusaSlicer จริง', { skip: !fs.existsSync(config.slicerPath) }, as
     assert.ok((await slice({ layer_height_mm: 0.1 })).print_time_sec > base.print_time_sec);
     assert.ok((await slice({ infill_percent: 0 })).filament_g < base.filament_g);
     assert.ok((await slice({ infill_percent: 100 })).filament_g > base.filament_g);
+    assert.ok((await slice({ wall_count: 1 })).filament_g < base.filament_g);
+    assert.ok((await slice({ wall_count: 6 })).filament_g > base.filament_g);
+    assert.ok((await slice({ shell_layers: 8 })).filament_g > base.filament_g);
     await assert.rejects(sliceModel({ modelPath: path.join(dir, 'none.stl'), outPath: path.join(dir, 'x.gcode'), job, printer, material }));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

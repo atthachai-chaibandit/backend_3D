@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
-import { parseRegister } from '../validate.js';
+import { parsePasswordChange, parseProfile, parseRegister } from '../validate.js';
 
 export function authRoutes(auth) {
   const r = Router();
@@ -25,6 +25,15 @@ export function authRoutes(auth) {
 
   r.get('/me', requireAuth(auth), (req, res) => {
     res.json({ user: auth.publicUser(req.user) });
+  });
+
+  r.patch('/me', requireAuth(auth), (req, res) => {
+    res.json({ user: auth.updateProfile(req.user.id, parseProfile(req.body)) });
+  });
+
+  r.post('/password', requireAuth(auth), async (req, res) => {
+    const { current, next } = parsePasswordChange(req.body);
+    res.json(await auth.changePassword(req.user.id, current, next, meta(req)));
   });
 
   return r;
