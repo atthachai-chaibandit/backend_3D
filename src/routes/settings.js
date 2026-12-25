@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { isStaff } from '../fields.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { parseSettings } from '../validate.js';
 
@@ -12,7 +13,15 @@ export function settingsRoutes(db, auth) {
     return settings;
   };
 
-  r.get('/', requireAuth(auth), (_req, res) => res.json({ settings: read() }));
+  // ลูกค้าไม่เห็นกำไรและเปอร์เซ็นต์เผื่อพิมพ์พลาดของร้าน
+  r.get('/', requireAuth(auth), (req, res) => {
+    const settings = read();
+    if (!isStaff(req.user)) {
+      delete settings.margin_pct;
+      delete settings.failure_rate_pct;
+    }
+    res.json({ settings });
+  });
 
   r.put('/', requireAuth(auth), requireRole('shop', 'admin'), (req, res) => {
     const changes = parseSettings(req.body);

@@ -22,7 +22,13 @@ const SEND_SPEC = {
   message: { type: 'string', max: 1000 },
 };
 
-const present = ({ owner_id: _o, ...row }) => row;
+// กำไรและต้นทุนย่อยให้เห็นเฉพาะ shop/admin ลูกค้าเห็นรวมเป็นค่าพิมพ์ (print_fee)
+const present = ({ owner_id: _o, ...row }, user) => {
+  const print_fee = Math.round((row.total_price - row.vat_amount - row.labor_cost) * 100) / 100;
+  if (isStaff(user)) return { ...row, print_fee };
+  const { material_cost: _m, machine_cost: _p, electricity_cost: _e, margin_percent: _g, ...visible } = row;
+  return { ...visible, print_fee };
+};
 
 // ใบเสนอราคา (quotes) + ส่งให้ร้านทาง LINE (สร้างแถวใน line_notifications)
 export function quoteRoutes(db, auth, slice) {
@@ -114,7 +120,7 @@ export function quoteRoutes(db, auth, slice) {
     const row = db
       .prepare(`INSERT INTO quotes (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')}) RETURNING *`)
       .get(job.id, ...Object.values(q));
-    res.status(201).json({ item: row });
+    res.status(201).json({ item: present(row, req.user) });
   });
 
   r.get('/', authed, (req, res) => {
@@ -125,22 +131,24 @@ export function quoteRoutes(db, auth, slice) {
     if (typeof req.query.print_job_id === 'string') { where.push('q.print_job_id = ?'); args.push(req.query.print_job_id); }
     const rows = db
       .prepare(
-        `SELECT q.* FROM quotes q JOIN print_jobs j ON j.id = q.print_job_id
-         JOIN model_files m ON m.id = j.model_file_id
+        // ชื่อและเบอร์ลูกค้าส่งให้เฉพาะ shop/admin
+        `SELECT q.*${isStaff(req.user) ? ', u.name AS customer_name, u.phone AS customer_phone' : ''}
+         FROM quotes q JOIN print_jobs j ON j.id = q.print_job_id
+         JOIN model_files m ON m.id = j.model_file_id JOIN users u ON u.id = m.user_id
          ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY q.created_at DESC`,
       )
       .all(...args);
-    res.json({ items: rows });
+    res.json({ items: rows.map((row) => present(row, req.user)) });
   });
 
-  r.get('/:id', authed, (req, res) => res.json({ item: present(load(req)) }));
+  r.get('/:id', authed, (req, res) => res.json({ item: present(load(req), req.user) }));
 
   // ร้าน/แอดมินปรับสถานะ (ลูกค้าเปลี่ยนสถานะเองไม่ได้)
   r.patch('/:id/status', authed, requireRole('shop', 'admin'), (req, res) => {
     const q = load(req);
     const { status } = parseFields(req.body, STATUS_SPEC);
     const row = db.prepare('UPDATE quotes SET status = ? WHERE id = ? RETURNING *').get(status, q.id);
-    res.json({ item: row });
+    res.json({ item: present(row, req.user) });
   });
 
   // ส่งใบเสนอราคาให้ร้าน: บันทึกลง line_notifications (สถานะ pending รอตัวส่ง LINE จริง)

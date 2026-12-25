@@ -36,7 +36,8 @@ test('settings: read, role guard, partial update, validation', async () => {
   const customer = await register('c@example.com', '0811111111');
   let r = await call('/settings', { token: customer });
   assert.equal(r.status, 200);
-  assert.equal(r.json.settings.margin_pct, 40);
+  assert.equal(r.json.settings.margin_pct, undefined); // ลูกค้าไม่เห็นกำไร
+  assert.equal(r.json.settings.failure_rate_pct, undefined);
   assert.equal(r.json.settings.id, undefined);
 
   assert.equal((await call('/settings', { method: 'PUT', token: customer, body: { margin_pct: 10 } })).status, 403);

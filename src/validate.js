@@ -57,6 +57,27 @@ export function parsePasswordChange(body = {}) {
   return { current, next };
 }
 
+export function parseEmail(body) {
+  const email = String(body?.email ?? '').trim().toLowerCase();
+  if (!EMAIL_RE.test(email)) throw new HttpError(400, 'invalid email');
+  return email;
+}
+
+export function parseOtp(body) {
+  const email = parseEmail(body);
+  const otp = String(body?.otp ?? '').trim();
+  if (!/^\d{6}$/.test(otp)) throw new HttpError(400, 'otp must be 6 digits');
+  return { email, otp };
+}
+
+export function parsePasswordReset(body) {
+  const token = String(body?.reset_token ?? '');
+  const password = String(body?.new_password ?? '');
+  if (!token) throw new HttpError(400, 'reset_token is required');
+  if (password.length < 8 || password.length > 72) throw new HttpError(400, 'password must be 8-72 characters');
+  return { token, password };
+}
+
 // ชื่อฟิลด์ -> [min, max] ของ shop_settings
 const SETTING_RANGES = {
   electricity_per_kwh: [0, 1000],

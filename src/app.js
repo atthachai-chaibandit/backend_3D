@@ -2,6 +2,8 @@ import cors from 'cors';
 import express from 'express';
 import { createAuthService } from './auth-service.js';
 import { config } from './config.js';
+import { sendOtpMail } from './mailer.js';
+import { createPasswordReset } from './password-reset.js';
 import { limitConcurrency } from './queue.js';
 import { sliceModel } from './slicer.js';
 import { authRoutes } from './routes/auth.js';
@@ -15,7 +17,7 @@ import { quoteRoutes } from './routes/quotes.js';
 import { sharedRoutes } from './routes/shared.js';
 import { settingsRoutes } from './routes/settings.js';
 
-export function createApp(db, { slice = sliceModel, notify = notifyShop } = {}) {
+export function createApp(db, { slice = sliceModel, notify = notifyShop, sendMail = sendOtpMail } = {}) {
   const app = express();
   const auth = createAuthService(db);
 
@@ -39,7 +41,7 @@ export function createApp(db, { slice = sliceModel, notify = notifyShop } = {}) 
   app.use(express.json({ limit: '100kb' }));
 
   app.get('/health', (_req, res) => res.json({ ok: true }));
-  app.use('/auth', authRoutes(auth));
+  app.use('/auth', authRoutes(auth, createPasswordReset(db, sendMail)));
   app.use('/settings', settingsRoutes(db, auth));
   app.use('/printers', catalogRoutes({ db, auth, table: 'printers', spec: PRINTER_SPEC, label: 'printer' }));
   app.use('/materials', catalogRoutes({ db, auth, table: 'materials', spec: MATERIAL_SPEC, label: 'material' }));

@@ -152,6 +152,19 @@ test('upload model -> print job -> quote -> send -> shop responds', async () => 
   const quote = r.json.item;
   assert.equal(quote.source, 'gcode');
   assert.equal(quote.filament_g, 4.49);
+  // ลูกค้าไม่เห็นกำไรและต้นทุนย่อย ทุก endpoint ส่วน shop เห็นครบ
+  const hidden = ['margin_percent', 'material_cost', 'machine_cost', 'electricity_cost'];
+  const listed = (await call('/quotes', { token: tokenC })).json.items;
+  const single = (await call(`/quotes/${quote.id}`, { token: tokenC })).json.item;
+  for (const item of [quote, single, ...listed]) {
+    for (const key of hidden) assert.equal(item[key], undefined, key);
+    assert.equal(Math.round((item.print_fee + item.labor_cost + item.vat_amount) * 100), Math.round(item.total_price * 100));
+  }
+  for (const item of listed) assert.equal(item.customer_phone, undefined);
+  const staffList = (await call('/quotes', { token: tokenS })).json.items;
+  assert.ok(staffList.every((item) => item.customer_name && item.customer_phone));
+  const staffView = (await call(`/quotes/${quote.id}`, { token: tokenS })).json.item;
+  for (const key of hidden) assert.equal(typeof staffView[key], 'number', key);
   assert.equal(status().gcode_status, 'done');
 
   // เมชไม่ปิดผิว -> ประเมินไม่ได้ โดยไม่เรียก slicer

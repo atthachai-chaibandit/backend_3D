@@ -1,8 +1,15 @@
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth.js';
-import { parsePasswordChange, parseProfile, parseRegister } from '../validate.js';
+import {
+  parseEmail,
+  parseOtp,
+  parsePasswordChange,
+  parsePasswordReset,
+  parseProfile,
+  parseRegister,
+} from '../validate.js';
 
-export function authRoutes(auth) {
+export function authRoutes(auth, passwordReset) {
   const r = Router();
   const meta = (req) => ({ userAgent: req.get('user-agent') ?? null, ip: req.ip ?? null });
 
@@ -12,6 +19,21 @@ export function authRoutes(auth) {
 
   r.post('/login', async (req, res) => {
     res.json(await auth.login(req.body?.email, req.body?.password, meta(req)));
+  });
+
+  r.post('/forgot-password', (req, res) => {
+    res.json(passwordReset.request(parseEmail(req.body)));
+  });
+
+  r.post('/verify-otp', (req, res) => {
+    const { email, otp } = parseOtp(req.body);
+    res.json(passwordReset.verify(email, otp));
+  });
+
+  r.post('/reset-password', async (req, res) => {
+    const { token, password } = parsePasswordReset(req.body);
+    await passwordReset.reset(token, password);
+    res.status(204).end();
   });
 
   r.post('/refresh', (req, res) => {

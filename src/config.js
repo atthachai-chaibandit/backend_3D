@@ -21,4 +21,15 @@ export const config = {
   lineToken: process.env.LINE_CHANNEL_ACCESS_TOKEN?.trim() || null,
   lineShopUserId: process.env.LINE_SHOP_USER_ID?.trim() || null,
   corsOrigin: process.env.CORS_ORIGIN ?? 'http://localhost:3000',
+  // ส่ง OTP ทางอีเมล ต้องมีครบทั้ง host, user, pass ไม่งั้นถือว่ายังไม่ตั้งค่า
+  smtp:
+    process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS
+      ? {
+          host: process.env.SMTP_HOST.trim(),
+          port: Number(process.env.SMTP_PORT) || 587,
+          user: process.env.SMTP_USER.trim(),
+          pass: process.env.SMTP_PASS,
+          from: process.env.SMTP_FROM?.trim() || process.env.SMTP_USER.trim(),
+        }
+      : null,
 };
