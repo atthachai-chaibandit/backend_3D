@@ -61,7 +61,7 @@ export function contactRequestRoutes(db, auth, notify) {
       `LINE ID: ${d.line_id ? oneLine(d.line_id) : '-'}`,
       `โมเดล: ${oneLine(job.original_name)}`,
       `ลิงก์ใช้ได้ ${LINK_DAYS} วัน:`,
-      `${config.webUrl}/th/shop-request/${token}`,
+      `${config.webUrl}/th/shop/shop-shared?token=${token}`,
     ].join('\n');
 
     sentAt.set(job.id, Date.now());

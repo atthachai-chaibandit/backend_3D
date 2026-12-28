@@ -16,6 +16,7 @@ import { estimateJobRoutes } from './routes/estimate-jobs.js';
 import { quoteRoutes } from './routes/quotes.js';
 import { sharedRoutes } from './routes/shared.js';
 import { settingsRoutes } from './routes/settings.js';
+import { userRoutes } from './routes/users.js';
 
 export function createApp(db, { slice = sliceModel, notify = notifyShop, sendMail = sendOtpMail } = {}) {
   const app = express();
@@ -42,13 +43,14 @@ export function createApp(db, { slice = sliceModel, notify = notifyShop, sendMai
 
   app.get('/health', (_req, res) => res.json({ ok: true }));
   app.use('/auth', authRoutes(auth, createPasswordReset(db, sendMail)));
+  app.use('/users', userRoutes(db, auth));
   app.use('/settings', settingsRoutes(db, auth));
-  app.use('/printers', catalogRoutes({ db, auth, table: 'printers', spec: PRINTER_SPEC, label: 'printer' }));
+  app.use('/printers', catalogRoutes({ db, auth, table: 'printers', spec: PRINTER_SPEC, label: 'printer', listAll: true }));
   app.use('/materials', catalogRoutes({ db, auth, table: 'materials', spec: MATERIAL_SPEC, label: 'material' }));
   app.use('/models', modelRoutes(db, auth));
   app.use('/estimate-jobs', estimateJobRoutes(db, auth));
   app.use('/contact-requests', contactRequestRoutes(db, auth, notify));
-  app.use('/shared', sharedRoutes(db));
+  app.use('/shared', sharedRoutes(db, auth));
   app.use('/quotes', quoteRoutes(db, auth, limitConcurrency(slice, config.sliceConcurrency)));
   app.use('/line-notifications', lineNotificationRoutes(db, auth));
 

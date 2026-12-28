@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "API_3D (gcode-price-estimator)",
-    "description": "ทดสอบ backend ที่ http://localhost:5000 | ใช้ Bearer {{access_token}} ที่ระดับ collection (Login/Register/Refresh เก็บ token ให้อัตโนมัติ)\nลำดับทดสอบ flow: auth/Login → printers/Create → materials/Create → models/Upload → estimate-jobs/Create → quotes/Create → quotes/Send → line-notifications/Shop response\nCreate ต่างๆ เก็บ id ลงตัวแปร (printer_id, material_id, model_id, job_id, quote_id, notification_id) ให้อัตโนมัติ\nตัวที่เขียนว่า (shop/admin) ต้องล็อกอินด้วยบัญชี role shop หรือ admin",
+    "description": "ทดสอบ backend ที่ http://localhost:5000 | ใช้ Bearer {{access_token}} ที่ระดับ collection (Login/Register/Refresh เก็บ token ให้อัตโนมัติ)\nลำดับทดสอบ flow: auth/Login → printers/Create → materials/Create → models/Upload → estimate-jobs/Create → quotes/Create\nCreate ต่างๆ เก็บ id ลงตัวแปร (printer_id, material_id, model_id, job_id, quote_id) ให้อัตโนมัติ\nตัวที่เขียนว่า (shop/admin) ต้องล็อกอินด้วยบัญชี role shop หรือ admin",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -43,10 +43,6 @@
     },
     {
       "key": "quote_id",
-      "value": ""
-    },
-    {
-      "key": "notification_id",
       "value": ""
     }
   ],
@@ -678,7 +674,7 @@
       ]
     },
     {
-      "name": "quotes (ใบเสนอราคา: ประเมินราคา ส่งให้ร้าน)",
+      "name": "quotes (ใบเสนอราคา: ประเมินราคา)",
       "description": "ใบเสนอราคา: ประเมินราคา ส่งให้ร้าน",
       "item": [
         {
@@ -782,85 +778,11 @@
           }
         },
         {
-          "name": "Send quote to shop (LINE)",
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (pm.response.code >= 200 && pm.response.code < 300) {",
-                  "  const j = pm.response.json();",
-                  "  const v = j.item.id;",
-                  "  if (v !== undefined) pm.collectionVariables.set('notification_id', v);",
-                  "}"
-                ]
-              }
-            }
-          ],
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": "{{baseUrl}}/quotes/{{quote_id}}/send",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"message\": \"ขอใบเสนอราคางานนี้ครับ\"\n}"
-            },
-            "description": "ต้องมีผู้ใช้ role shop ที่มี line_user_id อย่างน้อย 1 คน | ตอนนี้บันทึกเป็น pending ยังไม่ได้ยิง LINE จริง"
-          }
-        },
-        {
           "name": "Delete quote",
           "request": {
             "method": "DELETE",
             "header": [],
             "url": "{{baseUrl}}/quotes/{{quote_id}}"
-          }
-        }
-      ]
-    },
-    {
-      "name": "line-notifications (การแจ้งร้านทาง LINE และคำตอบจากร้าน)",
-      "description": "การแจ้งร้านทาง LINE และคำตอบจากร้าน",
-      "item": [
-        {
-          "name": "List notifications",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": "{{baseUrl}}/line-notifications",
-            "description": "กรองได้ด้วย ?status="
-          }
-        },
-        {
-          "name": "Get notification",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": "{{baseUrl}}/line-notifications/{{notification_id}}"
-          }
-        },
-        {
-          "name": "Shop response (shop/admin)",
-          "request": {
-            "method": "PUT",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": "{{baseUrl}}/line-notifications/{{notification_id}}/response",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"shop_response\": \"accepted\",\n  \"shop_note\": \"รับงาน\"\n}"
-            },
-            "description": "accepted -> ใบเสนอราคาเป็น confirmed | rejected -> rejected | need_change -> คงเดิม"
           }
         }
       ]
@@ -894,14 +816,11 @@
       ]
     },
     {
-      "name": "shared (ลิงก์ที่ร้านเปิด ไม่ต้องล็อกอิน ใช้ token จากข้อความแจ้งเตือน)",
+      "name": "shared (ลิงก์ที่ส่งให้ร้าน ต้องล็อกอินเป็น shop/admin และใช้ token จากข้อความแจ้งเตือน)",
       "item": [
         {
           "name": "Get shared request",
           "request": {
-            "auth": {
-              "type": "noauth"
-            },
             "method": "GET",
             "header": [],
             "url": "{{baseUrl}}/shared/requests/{{share_token}}",
@@ -911,9 +830,6 @@
         {
           "name": "Download shared model",
           "request": {
-            "auth": {
-              "type": "noauth"
-            },
             "method": "GET",
             "header": [],
             "url": "{{baseUrl}}/shared/requests/{{share_token}}/file",

@@ -93,6 +93,12 @@ test('catalog: printers & materials with role guard', async () => {
   assert.equal((await call('/materials', { token: customer.access_token })).json.items.length, 1);
   assert.equal((await call('/materials?all=1', { token: staff.access_token })).json.items.length, 2);
 
+  // เครื่องพิมพ์: ลูกค้าขอดูตัวที่ปิดใช้ได้ (หน้าเว็บแสดงแบบเลือกไม่ได้) แต่ค่าเริ่มต้นยังไม่รวม
+  await call('/printers', { method: 'POST', token: staff.access_token, body: { name: 'Off', build_x_mm: 1, build_y_mm: 1, build_z_mm: 1, is_active: false } });
+  assert.equal((await call('/printers', { token: customer.access_token })).json.items.length, 1);
+  assert.equal((await call('/printers?all=1', { token: customer.access_token })).json.items.length, 2);
+  assert.equal((await call('/materials?all=1', { token: customer.access_token })).json.items.length, 1);
+
   r = await call(`/printers/${printerId}`, { method: 'PUT', token: staff.access_token, body: { machine_rate_per_hr: 30 } });
   assert.equal(r.json.item.machine_rate_per_hr, 30);
 
@@ -246,18 +252,26 @@ test('contact-requests: only the owner of a failed job can notify the shop', asy
   assert.equal((await listed()).shop_notified, true);
   assert.equal((await call(`/estimate-jobs/${job}`, { token: owner.access_token })).json.item.shop_notified, true);
   assert.match(sent[0], /ชื่อ: A B\nโทร: 0800000000\nLINE ID: -\nโมเดล: open\.stl\n/);
-  assert.match(sent[0], /\nhttps?:\/\/\S+\/th\/shop-request\/[\w-]+$/);
+  assert.match(sent[0], /\nhttps?:\/\/\S+\/th\/shop\/shop-shared\?token=[\w-]+$/);
 
-  const token = sent[0].match(/shop-request\/([\w-]+)/)[1];
-  const shared = await call(`/shared/requests/${token}`);
+  const token = sent[0].match(/token=([\w-]+)/)[1];
+  // ต้องล็อกอินเป็น shop/admin เท่านั้น ลูกค้าเจ้าของงานเองก็เปิดไม่ได้
+  const staff = await register('shared-shop@x.co', '0877000001');
+  db.prepare("UPDATE users SET role = 'shop' WHERE id = ?").run(staff.user.id);
+  const open = (path) => call(path, { token: staff.access_token });
+  for (const path of [`/shared/requests/${token}`, `/shared/requests/${token}/file`]) {
+    assert.equal((await call(path)).status, 401);
+    assert.equal((await call(path, { token: owner.access_token })).status, 403);
+  }
+  const shared = await open(`/shared/requests/${token}`);
   assert.equal(shared.status, 200);
   assert.equal(shared.json.item.name, 'A B');
   assert.equal(shared.json.item.phone, '0800000000');
   assert.equal(shared.json.item.original_name, 'open.stl');
   assert.equal(shared.json.item.storage_path, undefined);
-  assert.equal((await call('/shared/requests/wrong')).status, 404);
+  assert.equal((await open('/shared/requests/wrong')).status, 404);
   db.prepare("UPDATE contact_requests SET expires_at = datetime('now', '-1 minute')").run();
-  assert.equal((await call(`/shared/requests/${token}`)).status, 404);
+  assert.equal((await open(`/shared/requests/${token}`)).status, 404);
 });
 
 test('login: first_login is true only on the first login', async () => {
@@ -363,4 +377,26 @@ test('password: change needs the current one and signs out other sessions', asyn
   assert.equal((await call('/auth/me', { token: r.json.access_token })).status, 200);
   assert.equal((await login('password123')).status, 401);
   assert.equal((await login('newpassword1')).status, 200);
+});
+
+test('users: only admin lists and changes accounts, never their own', async () => {
+  const boss = await register('boss@x.co', '0866000001');
+  const member = await register('member@x.co', '0866000002');
+  db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(boss.user.id);
+  const patch = (id, body, token = boss.access_token) => call(`/users/${id}`, { method: 'PATCH', token, body });
+
+  assert.equal((await call('/users', { token: member.access_token })).status, 403);
+  const list = await call('/users', { token: boss.access_token });
+  assert.equal(list.status, 200);
+  assert.ok(list.json.items.every((u) => !('password_hash' in u)));
+
+  assert.equal((await patch(boss.user.id, { role: 'customer' })).status, 403);
+  assert.equal((await patch(member.user.id, { role: 'root' })).status, 400);
+  assert.equal((await patch('nope', { role: 'shop' })).status, 404);
+  assert.equal((await patch(member.user.id, { role: 'shop' })).json.item.role, 'shop');
+
+  assert.equal((await patch(member.user.id, { is_active: false })).json.item.is_active, false);
+  assert.equal((await call('/auth/me', { token: member.access_token })).status, 401);
+  await patch(member.user.id, { is_active: true });
+  assert.equal((await call('/auth/me', { token: member.access_token })).status, 401);
 });

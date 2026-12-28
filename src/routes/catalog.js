@@ -6,8 +6,9 @@ import { HttpError } from '../validate.js';
 const present = (row) => ({ ...row, is_active: !!row.is_active });
 
 // สร้าง CRUD ให้ตารางอ้างอิงที่ร้านเป็นคนดูแล (printers, materials)
-// อ่าน: ผู้ใช้ที่ล็อกอิน (ลูกค้าเห็นเฉพาะที่เปิดใช้งาน) | เขียน: shop/admin
-export function catalogRoutes({ db, auth, table, spec, label }) {
+// อ่าน: ผู้ใช้ที่ล็อกอิน (ลูกค้าเห็นเฉพาะที่เปิดใช้งาน เว้นแต่ตารางที่ตั้ง listAll) | เขียน: shop/admin
+// listAll: ให้ลูกค้าขอ ?all=1 ได้ด้วย เพื่อแสดงรายการที่ปิดใช้แบบเลือกไม่ได้
+export function catalogRoutes({ db, auth, table, spec, label, listAll = false }) {
   const r = Router();
   const authed = requireAuth(auth);
   const staff = requireRole('shop', 'admin');
@@ -20,7 +21,7 @@ export function catalogRoutes({ db, auth, table, spec, label }) {
   };
 
   r.get('/', authed, (req, res) => {
-    const all = isStaff(req.user) && req.query.all === '1';
+    const all = req.query.all === '1' && (listAll || isStaff(req.user));
     const rows = db.prepare(`SELECT * FROM ${table} ${all ? '' : 'WHERE is_active = 1'} ORDER BY id`).all();
     res.json({ items: rows.map(present) });
   });
