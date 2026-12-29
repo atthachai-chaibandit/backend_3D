@@ -4,6 +4,7 @@ import { isStaff, parseFields } from '../fields.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { calcQuote } from '../pricing.js';
 import { HttpError } from '../validate.js';
+import { presentNote } from './line-notifications.js';
 import { config } from '../config.js';
 import { SliceError, SlicerUnavailableError } from '../slicer.js';
 import { sqlTime } from '../tokens.js';
@@ -109,6 +110,9 @@ export function quoteRoutes(db, auth, slice) {
     const printer = db.prepare('SELECT * FROM printers WHERE id = ?').get(job.printer_id);
     const material = db.prepare('SELECT * FROM materials WHERE id = ?').get(job.material_id);
     const settings = db.prepare('SELECT * FROM shop_settings WHERE id = 1').get();
+    // ร้านอาจปิดเครื่อง/วัสดุหลังลูกค้าสร้างงานไว้แล้ว
+    if (!isStaff(req.user) && !(printer.is_active && material.is_active))
+      throw new HttpError(422, 'printer or material is inactive');
 
     // ร้านส่งค่าเองได้ ไม่งั้นระบบ slice โมเดลเอง
     const override = hasOverride
@@ -180,7 +184,7 @@ export function quoteRoutes(db, auth, slice) {
       db.exec('ROLLBACK');
       throw err;
     }
-    res.status(201).json({ item: note });
+    res.status(201).json({ item: presentNote(note, req.user) });
   });
 
   r.delete('/:id', authed, (req, res) => {

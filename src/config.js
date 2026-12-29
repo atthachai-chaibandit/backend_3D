@@ -10,6 +10,9 @@ export const config = {
   refreshTtlMin: Number(process.env.REFRESH_TTL_MIN ?? 60),
   storageDir: path.resolve(root, process.env.STORAGE_DIR ?? 'storage'),
   maxUploadMb: Number(process.env.MAX_UPLOAD_MB ?? 100),
+  // โควตาอัปโหลดต่อผู้ใช้
+  maxModelsPerUser: Number(process.env.MAX_MODELS_PER_USER) || 20,
+  maxStorageMbPerUser: Number(process.env.MAX_STORAGE_MB_PER_USER) || 500,
   publicUrl: process.env.PUBLIC_URL ?? `http://localhost:${process.env.PORT ?? 5000}`,
   slicerPath: process.env.SLICER_PATH ?? 'C:/Program Files/Prusa3D/PrusaSlicer/prusa-slicer-console.exe',
   slicerProfile: process.env.SLICER_PROFILE || null,

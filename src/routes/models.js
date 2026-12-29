@@ -26,6 +26,23 @@ export function modelRoutes(db, auth) {
     return row;
   };
 
+  const used = db.prepare(
+    'SELECT COUNT(*) AS files, COALESCE(SUM(file_size_bytes), 0) AS bytes FROM model_files WHERE user_id = ?',
+  );
+  const quota = (userId) => ({
+    ...used.get(userId),
+    max_files: config.maxModelsPerUser,
+    max_bytes: config.maxStorageMbPerUser * 1024 * 1024,
+  });
+  const assertQuota = (userId, size) => {
+    const q = quota(userId);
+    if (q.files + 1 > q.max_files || q.bytes + size > q.max_bytes)
+      throw new HttpError(409, 'upload limit reached: delete old models first');
+  };
+
+  // ต้องอยู่ก่อน /:id
+  r.get('/quota', authed, (req, res) => res.json(quota(req.user.id)));
+
   // อัปโหลดเป็น raw binary: header x-filename = ชื่อไฟล์เดิม (มีนามสกุล .stl/.obj/.3mf)
   r.post(
     '/',
@@ -44,6 +61,8 @@ export function modelRoutes(db, auth) {
       if (!EXTS.includes(ext)) throw new HttpError(415, `file type must be one of: ${EXTS.join(', ')}`);
       if (!Buffer.isBuffer(req.body) || req.body.length === 0)
         throw new HttpError(400, 'send the file as raw binary body (Content-Type: application/octet-stream)');
+
+      assertQuota(req.user.id, req.body.length);
 
       let status = 'pending';
       let message = null;
@@ -65,6 +84,13 @@ export function modelRoutes(db, auth) {
       const rel = path.join('models', `${id}.${ext}`);
       await fs.mkdir(path.join(config.storageDir, 'models'), { recursive: true });
       await fs.writeFile(path.join(config.storageDir, rel), req.body);
+      // ตรวจซ้ำก่อนบันทึก: อัปโหลดพร้อมกันหลายไฟล์อาจผ่านการตรวจรอบแรกทุกไฟล์
+      try {
+        assertQuota(req.user.id, req.body.length);
+      } catch (err) {
+        await fs.rm(path.join(config.storageDir, rel), { force: true });
+        throw err;
+      }
 
       const row = db
         .prepare(

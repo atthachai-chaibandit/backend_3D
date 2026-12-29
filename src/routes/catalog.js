@@ -3,7 +3,15 @@ import { intParam, isStaff, parseFields } from '../fields.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { HttpError } from '../validate.js';
 
-const present = (row) => ({ ...row, is_active: !!row.is_active });
+// ต้นทุนเครื่องของร้าน ลูกค้าเห็นแล้วจะคำนวณกำไรย้อนกลับได้ (ตาราง materials ไม่มีคอลัมน์เหล่านี้)
+const present = (row, user) => {
+  const out = { ...row, is_active: !!row.is_active };
+  if (!isStaff(user)) {
+    delete out.machine_rate_per_hr;
+    delete out.power_watt;
+  }
+  return out;
+};
 
 // สร้าง CRUD ให้ตารางอ้างอิงที่ร้านเป็นคนดูแล (printers, materials)
 // อ่าน: ผู้ใช้ที่ล็อกอิน (ลูกค้าเห็นเฉพาะที่เปิดใช้งาน เว้นแต่ตารางที่ตั้ง listAll) | เขียน: shop/admin
@@ -23,10 +31,10 @@ export function catalogRoutes({ db, auth, table, spec, label, listAll = false })
   r.get('/', authed, (req, res) => {
     const all = req.query.all === '1' && (listAll || isStaff(req.user));
     const rows = db.prepare(`SELECT * FROM ${table} ${all ? '' : 'WHERE is_active = 1'} ORDER BY id`).all();
-    res.json({ items: rows.map(present) });
+    res.json({ items: rows.map((row) => present(row, req.user)) });
   });
 
-  r.get('/:id', authed, (req, res) => res.json({ item: present(load(req)) }));
+  r.get('/:id', authed, (req, res) => res.json({ item: present(load(req), req.user) }));
 
   r.post('/', authed, staff, (req, res) => {
     const data = parseFields(req.body, spec);
@@ -34,7 +42,7 @@ export function catalogRoutes({ db, auth, table, spec, label, listAll = false })
     const row = db
       .prepare(`INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')}) RETURNING *`)
       .get(...Object.values(data));
-    res.status(201).json({ item: present(row) });
+    res.status(201).json({ item: present(row, req.user) });
   });
 
   r.put('/:id', authed, staff, (req, res) => {
@@ -43,7 +51,7 @@ export function catalogRoutes({ db, auth, table, spec, label, listAll = false })
     const row = db
       .prepare(`UPDATE ${table} SET ${Object.keys(data).map((c) => `${c} = ?`).join(', ')} WHERE id = ? RETURNING *`)
       .get(...Object.values(data), id);
-    res.json({ item: present(row) });
+    res.json({ item: present(row, req.user) });
   });
 
   r.delete('/:id', authed, staff, (req, res) => {

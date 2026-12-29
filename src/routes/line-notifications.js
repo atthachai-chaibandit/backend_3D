@@ -8,7 +8,12 @@ const RESPONSE_SPEC = {
   shop_note: { type: 'string', nullable: true, max: 1000 },
 };
 
-const present = ({ owner_id: _o, ...row }) => row;
+// ปลายทาง LINE และ id ของร้านเป็นข้อมูลภายใน ลูกค้าไม่ต้องเห็น
+export const presentNote = ({ owner_id: _o, ...row }, user) => {
+  if (isStaff(user)) return row;
+  const { line_to: _t, shop_user_id: _s, ...visible } = row;
+  return visible;
+};
 
 // การแจ้งร้านทาง LINE (line_notifications) และผลตอบกลับจากร้าน
 export function lineNotificationRoutes(db, auth) {
@@ -32,10 +37,10 @@ export function lineNotificationRoutes(db, auth) {
     const rows = db
       .prepare(`${sql} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY n.created_at DESC`)
       .all(...args);
-    res.json({ items: rows.map(present) });
+    res.json({ items: rows.map((row) => presentNote(row, req.user)) });
   });
 
-  r.get('/:id', authed, (req, res) => res.json({ item: present(load(req)) }));
+  r.get('/:id', authed, (req, res) => res.json({ item: presentNote(load(req), req.user) }));
 
   // ร้านตอบกลับ: รับงาน / ปฏิเสธ / ขอแก้ แล้วอัปเดตสถานะใบเสนอราคาตาม
   r.put('/:id/response', authed, requireRole('shop', 'admin'), (req, res) => {

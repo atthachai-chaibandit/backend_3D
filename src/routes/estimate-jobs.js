@@ -96,6 +96,13 @@ export function estimateJobRoutes(db, auth) {
   r.put('/:id', authed, (req, res) => {
     const job = load(req);
     if (job.gcode_status === 'generating') throw new HttpError(409, 'G-code is being generated');
+    // ใบเสนอราคาและคำขอที่ส่งให้ร้านอ้างค่าของงานนี้ ถ้าแก้ได้ ร้านจะเห็นค่าใหม่คู่กับราคาเก่า
+    const locked = db
+      .prepare(
+        'SELECT 1 WHERE EXISTS(SELECT 1 FROM quotes WHERE print_job_id = ?) OR EXISTS(SELECT 1 FROM contact_requests WHERE print_job_id = ?)',
+      )
+      .get(job.id, job.id);
+    if (locked) throw new HttpError(409, 'this job is already quoted or sent to the shop; create a new one');
     const d = parseFields(req.body, UPDATE_SPEC, { partial: true });
     const model = db.prepare('SELECT * FROM model_files WHERE id = ?').get(job.model_file_id);
     const printerId = d.printer_id ?? job.printer_id;

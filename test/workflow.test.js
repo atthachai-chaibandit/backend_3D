@@ -197,7 +197,7 @@ test('upload model -> print job -> quote -> send -> shop responds', async () => 
   r = await call(`/quotes/${quote.id}/send`, { method: 'POST', token: tokenC, body: {} });
   assert.equal(r.status, 201);
   const note = r.json.item;
-  assert.equal(note.line_to, 'Ushop123');
+  assert.equal(db.prepare('SELECT line_to FROM line_notifications WHERE id = ?').get(note.id).line_to, 'Ushop123');
   assert.ok(note.file_link.endsWith(`/models/${model.id}/download`));
   assert.equal((await call(`/quotes/${quote.id}`, { token: tokenC })).json.item.status, 'sent_to_shop');
 
@@ -399,4 +399,86 @@ test('users: only admin lists and changes accounts, never their own', async () =
   assert.equal((await call('/auth/me', { token: member.access_token })).status, 401);
   await patch(member.user.id, { is_active: true });
   assert.equal((await call('/auth/me', { token: member.access_token })).status, 401);
+});
+
+test('authz: ผู้ใช้อื่นเข้าถึงข้อมูลกันไม่ได้ และเจ้าของแก้ข้อมูลหลังได้ราคาไม่ได้', async () => {
+  const owner = await register('az1@x.co', '0899000001');
+  const other = await register('az2@x.co', '0899000002');
+  const staff = await register('az3@x.co', '0899000003');
+  db.prepare("UPDATE users SET role = 'shop', line_user_id = 'Uaz' WHERE id = ?").run(staff.user.id);
+  const [o, x, s] = [owner, other, staff].map((u) => u.access_token);
+  const printerId = (await call('/printers', { method: 'POST', token: s, body: { name: 'AZ', build_x_mm: 200, build_y_mm: 200, build_z_mm: 200, power_watt: 100, machine_rate_per_hr: 9 } })).json.item.id;
+  const materialId = (await call('/materials', { method: 'POST', token: s, body: { name: 'AZ', density_g_cm3: 1, price_per_kg: 100 } })).json.item.id;
+  const model = (await call('/models', { method: 'POST', token: o, raw: cubeStl(), headers: { 'x-filename': 'a.stl', 'content-type': 'application/octet-stream' } })).json.item;
+  const newJob = async () => (await call('/estimate-jobs', { method: 'POST', token: o, body: { model_file_id: model.id, printer_id: printerId, material_id: materialId } })).json.item;
+  const job = await newJob();
+  const quote = (await call('/quotes', { method: 'POST', token: o, body: { print_job_id: job.id } })).json.item;
+  const sentRes = await call(`/quotes/${quote.id}/send`, { method: 'POST', token: o, body: {} });
+  assert.equal(sentRes.status, 201);
+  const noteId = sentRes.json.item.id;
+
+  // IDOR: ลูกค้าอีกคนรู้ id ก็เข้าถึงไม่ได้
+  const attempts = [
+    ['GET', `/models/${model.id}`], ['GET', `/models/${model.id}/download`], ['DELETE', `/models/${model.id}`],
+    ['GET', `/estimate-jobs/${job.id}`], ['PUT', `/estimate-jobs/${job.id}`, { quantity: 2 }], ['DELETE', `/estimate-jobs/${job.id}`],
+    ['GET', `/quotes/${quote.id}`], ['DELETE', `/quotes/${quote.id}`], ['POST', `/quotes/${quote.id}/send`, {}],
+    ['POST', '/quotes', { print_job_id: job.id }], ['GET', `/line-notifications/${noteId}`],
+    ['POST', '/estimate-jobs', { model_file_id: model.id, printer_id: printerId, material_id: materialId }],
+  ];
+  for (const [method, p, body] of attempts)
+    assert.equal((await call(p, { method, token: x, body })).status, 404, `${method} ${p}`);
+  for (const p of ['/models', '/estimate-jobs', '/quotes', '/line-notifications'])
+    assert.equal((await call(p, { token: x })).json.items.length, 0, p);
+
+  // สิทธิ์ตาม role
+  for (const [method, p, body] of [
+    ['GET', '/users'], ['PUT', '/settings', { vat_pct: 0 }], ['PUT', `/printers/${printerId}`, { name: 'x' }],
+    ['DELETE', `/materials/${materialId}`], ['PATCH', `/quotes/${quote.id}/status`, { status: 'confirmed' }],
+    ['PUT', `/estimate-jobs/${job.id}/gcode`, { gcode_status: 'done' }],
+  ])
+    assert.equal((await call(p, { method, token: o, body })).status, 403, `${method} ${p}`);
+
+  // ได้ราคาแล้ว เจ้าของแก้ค่าของงานไม่ได้ (ร้านจะเห็นค่าใหม่คู่กับราคาเก่า)
+  assert.equal((await call(`/estimate-jobs/${job.id}`, { method: 'PUT', token: o, body: { quantity: 500 } })).status, 409);
+
+  // ข้อมูลภายในร้านไม่ถูกส่งให้ลูกค้า
+  const notes = [sentRes.json.item, (await call(`/line-notifications/${noteId}`, { token: o })).json.item,
+    ...(await call('/line-notifications', { token: o })).json.items];
+  for (const n of notes) assert.deepEqual([n.line_to, n.shop_user_id], [undefined, undefined]);
+  assert.ok((await call(`/line-notifications/${noteId}`, { token: s })).json.item.line_to);
+  const printers = [...(await call('/printers?all=1', { token: o })).json.items, (await call(`/printers/${printerId}`, { token: o })).json.item];
+  for (const p of printers) assert.deepEqual([p.machine_rate_per_hr, p.power_watt], [undefined, undefined]);
+  assert.equal((await call(`/printers/${printerId}`, { token: s })).json.item.machine_rate_per_hr, 9);
+
+  // เครื่องถูกปิดหลังสร้างงาน ลูกค้าคิดราคาต่อไม่ได้
+  const waiting = await newJob();
+  await call(`/printers/${printerId}`, { method: 'PUT', token: s, body: { is_active: false } });
+  assert.equal((await call('/quotes', { method: 'POST', token: o, body: { print_job_id: waiting.id } })).status, 422);
+});
+
+test('quota: จำกัดจำนวนและขนาดโมเดลต่อผู้ใช้ ลบแล้วอัปโหลดต่อได้', async () => {
+  const { config } = await import('../src/config.js');
+  const { maxModelsPerUser, maxStorageMbPerUser } = config;
+  const token = (await register('qt@x.co', '0899100001')).access_token;
+  const up = () => call('/models', { method: 'POST', token, raw: cubeStl(), headers: { 'x-filename': 'q.stl', 'content-type': 'application/octet-stream' } });
+  const quota = async () => (await call('/models/quota', { token })).json;
+  const size = cubeStl().length;
+  try {
+    config.maxModelsPerUser = 2;
+    assert.equal((await call('/models/quota')).status, 401);
+    // ส่งพร้อมกันเกินโควตา ต้องผ่านแค่ 2
+    const results = await Promise.all([up(), up(), up(), up()]);
+    assert.deepEqual(results.map((r) => r.status).sort(), [201, 201, 409, 409]);
+    assert.deepEqual(await quota(), { files: 2, bytes: size * 2, max_files: 2, max_bytes: maxStorageMbPerUser * 1024 * 1024 });
+
+    const first = results.find((r) => r.status === 201).json.item.id;
+    assert.equal((await call('/models/' + first, { method: 'DELETE', token })).status, 204);
+    assert.equal((await up()).status, 201);
+
+    config.maxModelsPerUser = 10;
+    config.maxStorageMbPerUser = (size * 2) / 1024 / 1024; // เต็มพอดีที่ 2 ไฟล์
+    assert.equal((await up()).status, 409);
+  } finally {
+    Object.assign(config, { maxModelsPerUser, maxStorageMbPerUser });
+  }
 });
